@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+ <symbol viewBox="0 0 48 48" id="garden">
+  <g stroke="#634b35" stroke-width="2" stroke-linejoin="round">
+   <path fill="#96bc69" d="M22 36Q6 38 4 23q18-2 18 13Zm3 2q1-16 18-15-2 17-18 15ZM24 20v23"/>
+   <path fill="#f8ad92" d="M18 10c1-11 13-10 13 0 11-4 14 9 5 11 6 9-5 16-12 7-6 8-18 3-12-7C1 18 8 5 18 10Z"/>
+   <circle fill="#ffe289" cx="24" cy="17" r="6"/>
+  </g>
+ </symbol>
+ <symbol viewBox="0 0 48 48" id="picnic">
+  <g stroke="#654d35" stroke-width="2" stroke-linejoin="round">
+   <path d="M12 24C10 0 38 0 37 24" stroke-width="4" fill="none"/>
+   <path fill="#85a560" d="M18 23Q12 6 3 13q0 12 15 10Z"/>
+   <path fill="#e68358" d="M9 21c0-8 11-9 13-4 9-6 14 3 10 7Z"/>
+   <rect x="30" y="5" width="10" height="25" rx="5" fill="#ffd08a" transform="rotate(24 35 18)"/>
+   <path fill="#d69751" d="M5 22h38l-5 18q-13 3-28 0Z"/>
+   <path d="M13 30h23m-21 5h19m-13-9v13m7 0V26" fill="none" stroke="#94552b" stroke-width="1.4"/>
+   <path fill="#fff4d7" d="M6 21h36v6H26l-4 9-10-9H6Z"/>
+   <path d="M15 23l6 6m1-6-4 5" stroke="#df6945"/>
+  </g>
+ </symbol>
+ <symbol viewBox="0 0 48 48" id="pier">
+  <g stroke="#495447" stroke-width="2" stroke-linejoin="round">
+   <path fill="#fffbde" d="M21 4v23H5Z"/><path fill="#e8885e" d="M26 9v18h15Z"/>
+   <path fill="#d69850" d="M4 31h40l-8 9H12Z"/>
+   <path d="M3 40q5-5 10 0t11 0q4-5 10 0t11 0" fill="none" stroke="#418f9f" stroke-width="3"/>
+  </g>
+ </symbol>
+ <symbol viewBox="0 0 48 48" id="island">
+  <g stroke="#594b38" stroke-width="2" stroke-linejoin="round">
+   <path fill="#ffefcc" d="M13 39l4-19 7-8 7 8 5 19Z"/>
+   <path fill="#df845b" d="M12 19Q24-4 36 19ZM21 40v-8a3 3 0 0 1 6 0v8Z"/>
+   <path fill="#fff9e3" d="M24 20 7 9l4-6Zm0 0L35 3l6 4Zm0 0 17 11-4 6Zm0 0L13 37l-6-4Z"/>
+   <circle cx="24" cy="20" r="3.6" fill="#eeb85b"/>
+   <path fill="#93b565" d="M4 42q0-10 8-7l4 5h15q9-12 13 2Z"/>
+  </g>
+ </symbol>
+</svg>

@@ -1,8 +1,12 @@
-# 鸢尾湾 · 花墅与水庭
+# 小绿和小冉的家 · 风车海湾岛
 
-[进入重制小岛](https://wide-sky-with-me.github.io/bloom-for-you/) · [旧版花径](https://wide-sky-with-me.github.io/bloom-for-you/flower-path/) · [经典庄园：双人漫游与读信](https://wide-sky-with-me.github.io/bloom-for-you/classic/)
+[进入风车海湾岛](https://wide-sky-with-me.github.io/bloom-for-you/) · [直接开始散步](https://wide-sky-with-me.github.io/bloom-for-you/?cam=walk) · [鸢尾湾](https://wide-sky-with-me.github.io/bloom-for-you/iris-bay/) · [旧版花径](https://wide-sky-with-me.github.io/bloom-for-you/flower-path/) · [经典庄园](https://wide-sky-with-me.github.io/bloom-for-you/classic/)
 
-首页使用庄园的游戏引擎、角色和探索控制器，直接加载六处新版模型。地标位于同一个可行走的世界里；这不是 1.0.1 的观景相册。原角色与部分远景素材继续使用。可编辑模型另见 [Blender 工程](https://github.com/wide-sky-with-me/bloom-for-you/releases/tag/remodel-v1.0.1)。
+从海边小屋出发，和小绿一起牵手散步、打理花园，在栈桥看日落。首页的源码、运行方式和操作说明见 [windmill](windmill/README.md)。浏览器需要支持 WebGL 2。
+
+## 鸢尾湾 · 花墅与水庭
+
+[鸢尾湾](https://wide-sky-with-me.github.io/bloom-for-you/iris-bay/)沿用庄园的游戏引擎、角色和探索控制器，六处地标位于同一个可行走的世界里。可编辑模型见 [Blender 工程](https://github.com/wide-sky-with-me/bloom-for-you/releases/tag/remodel-v1.0.1)。
 
 **怎么玩：** 在花径出生后，用 `W/A/S/D` 行走，按住鼠标拖动转向；手机按住「前进」。选「双人漫游」后，`Tab` 切换角色、`F` 牵手，靠近门按 `E` 开关。要读信，穿过花墅一楼走廊进入书房，低头点桌上的信纸。
 

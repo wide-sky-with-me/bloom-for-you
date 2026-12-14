@@ -1,0 +1,20 @@
+{
+  "name": "windmill-canal-hd2d",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "assets": "python3 scripts/generate_textures.py && bash scripts/run_blender_assets.sh",
+    "dev": "vite --host",
+    "build": "tsc && vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}

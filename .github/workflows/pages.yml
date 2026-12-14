@@ -1,4 +1,4 @@
-name: Publish Iris Bay
+name: Publish Windmill Island and Iris Bay
 
 on:
   push:
@@ -34,14 +34,32 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Validate flower path geometry
         run: python desktop/Tests/test_scene.py
-      - name: Build the playable world at the original URL
+      - name: Build Iris Bay and verify the three archived editions
         run: |
-          npm run build:web -- --mode remodel --outDir "$PWD/pages"
-          mkdir -p pages/classic pages/flower-path
-          node desktop/Viewer/build.mjs desktop/Art pages/flower-path/index.html
-          cp '鸢尾湾·花与海之约.html' pages/classic/index.html
-          cp THIRD_PARTY_NOTICES.md pages/credits.txt
-          python desktop/WebRemodel/check_pages.py pages
+          npm run build:web -- --mode remodel --outDir "$PWD/pages/iris-bay"
+          mkdir -p pages/iris-bay/classic pages/iris-bay/flower-path
+          node desktop/Viewer/build.mjs desktop/Art pages/iris-bay/flower-path/index.html
+          cp '鸢尾湾·花与海之约.html' pages/iris-bay/classic/index.html
+          cp THIRD_PARTY_NOTICES.md pages/iris-bay/credits.txt
+          python desktop/WebRemodel/check_pages.py pages/iris-bay
+          mv pages/iris-bay/classic pages/iris-bay/flower-path pages/
+          cp pages/iris-bay/credits.txt pages/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build and test Windmill Island at the original URL
+        working-directory: windmill
+        run: |
+          npm exec --yes --package=pnpm@12.23.0 -- pnpm install --frozen-lockfile
+          npm run build
+          node --test scripts/*.test.mjs
+          cp -R dist/. ../pages/
+          cd ../pages
+          grep -q 'id="scene-canvas"' index.html
+          test -s models/cottage-home.glb
+          test -s iris-bay/island.glb
+          test -s classic/index.html
+          test -s flower-path/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
@@ -53,6 +71,6 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
-      - name: Deploy Iris Bay
+      - name: Deploy all editions
         id: deployment
         uses: actions/deploy-pages@v4
