@@ -1,4 +1,4 @@
-import { MathUtils, Vector3 } from 'three';
+import { Line3, MathUtils, Vector3 } from 'three';
 import { cottage, picnicCenter, pierCenter } from '../tour.ts';
 import { surfaceHeight } from '../world/terrain.ts';
 
@@ -108,6 +108,8 @@ export class WalkMap {
 
 export type WalkerPose = { x: number; z: number; yaw: number };
 export type PairPose = { leader: WalkerPose; partner: WalkerPose; following: boolean };
+export type Resident = 0 | 1;
+export type CompanionMode = 'follow' | 'wait' | 'free';
 export type Invitation = 'hold' | 'hug' | 'sunset';
 export type Moment = { kind: Invitation; ready: boolean; side: number };
 export const pace = { walk:.86, brisk:1.74, run:2.65 } as const;
@@ -115,7 +117,7 @@ const spacing = .64;
 const followDistance = 1.13;
 const seat = new Vector3(pierCenter[0] - spacing / 2, pierCenter[1], pierCenter[2] + 1.2);
 
-function angleDelta(from: number, to: number) {
+export function angleDelta(from: number, to: number) {
   return Math.atan2(Math.sin(to - from), Math.cos(to - from));
 }
 
@@ -153,8 +155,11 @@ function step(w: Walker, target: Vector3, stride: number, dt: number) {
 
 export class WalkPair {
   readonly map: WalkMap;
-  readonly leader: Walker;
-  readonly partner: Walker;
+  readonly people: readonly [Walker, Walker];
+  private selected: Resident = 0;
+  private roaming = false;
+  private idle = 0;
+  private readonly random: () => number;
   following: boolean;
   moment?: Moment;
   private route: Vector3[] = [];
@@ -162,17 +167,73 @@ export class WalkPair {
   private pivot = 0;
 
   get changingHands() { return this.pivot !== 0; }
+  get active() { return this.selected; }
+  get leader() { return this.people[this.selected]; }
+  get partner() { return this.people[1 - this.selected]; }
+  get mode(): CompanionMode { return this.following ? 'follow' : this.roaming ? 'free' : 'wait'; }
 
-  constructor(map: WalkMap, pose: PairPose) {
+  constructor(map: WalkMap, pose: PairPose, random = Math.random) {
     this.map = map;
-    this.leader = walker(pose.leader);
-    this.partner = walker(pose.partner);
+    this.random = random;
+    this.people = [walker(pose.leader), walker(pose.partner)];
     this.following = pose.following;
   }
 
   snapshot(): PairPose {
     const pose = (w: Walker) => ({ x: w.position.x, z: w.position.z, yaw: w.yaw });
-    return { leader: pose(this.leader), partner: pose(this.partner), following: this.following };
+    // The original save slots always refer to Xiaoran and Xiaolv, respectively.
+    return { leader: pose(this.people[0]), partner: pose(this.people[1]), following: this.following };
+  }
+
+  control(index: Resident) {
+    this.release();
+    this.stop();
+    this.catchUp = [];
+    this.selected = index;
+    this.idle = 1;
+    this.leader.speed = this.partner.speed = 0;
+  }
+
+  setMode(mode: CompanionMode) {
+    this.release();
+    this.following = mode === 'follow';
+    this.roaming = mode === 'free';
+    this.catchUp = [];
+    this.idle = .6;
+  }
+
+  private wander(dt: number) {
+    const { partner, leader, map } = this;
+    const q = partner.position;
+    this.idle -= dt;
+    if (!this.catchUp.length && this.idle <= 0) {
+      this.idle = 2 + this.random() * 3;
+      const start = this.random() * Math.PI * 2;
+      const nearest = new Vector3();
+      for (let i = 0; i < 12; i++) {
+        const a = start + i * Math.PI / 6;
+        const goal = q.clone().addScaledVector(new Vector3(Math.sin(a), 0, Math.cos(a)), 1.3 + this.random() * 1.5);
+        new Line3(q, goal).closestPointToPoint(leader.position, true, nearest);
+        if (distance(nearest, leader.position) >= Math.min(.64, distance(q, leader.position))
+          && distance(leader.position, goal) > .9 && map.clear(q, goal)) {
+          this.catchUp.push(goal);
+          break;
+        }
+      }
+    }
+    const target = this.catchUp[0];
+    if (!target) return;
+    const before = q.clone();
+    const arrived = step(partner, target, dt * pace.walk, dt);
+    if (distance(q, leader.position) < .62 && distance(q, leader.position) < distance(before, leader.position)) {
+      q.copy(before);
+      partner.speed = 0;
+      this.catchUp = [];
+      this.idle = .4;
+    } else if (arrived) {
+      this.catchUp.shift();
+      this.idle = 2 + this.random() * 4;
+    }
   }
 
   get destination() { return this.route.at(-1); }
@@ -185,10 +246,9 @@ export class WalkPair {
   stop() { this.route = []; }
 
   invite(kind: Invitation) {
-    this.release();
+    this.setMode('follow');
     this.stop();
     if (kind === 'sunset' && !this.go(seat)) return false;
-    this.following = true;
     this.moment = { kind, ready: false, side: 1 };
     return true;
   }
@@ -265,7 +325,8 @@ export class WalkPair {
       const around = axis < -Math.PI/2 ? axis + 2*Math.PI : axis;
       yaw = around - MathUtils.clamp(around, -4*dt, 4*dt);
     } else if (joining && moving) yaw = leader.yaw;
-    const target = new Vector3(p.x + side*spacing*Math.cos(yaw), 0, p.z - side*spacing*Math.sin(yaw));
+    const reach = moment.kind === 'hug' ? Math.min(spacing, gap) : spacing;
+    const target = new Vector3(p.x + side * reach * Math.cos(yaw), 0, p.z - side * reach * Math.sin(yaw));
     if (!map.clear(q,target) || !map.clear(p,target) || Math.abs(surfaceHeight(target.x,target.z)-p.y)>=.19) return false;
     const previous = partner.yaw;
     const d = distance(q,target);
@@ -275,11 +336,29 @@ export class WalkPair {
       if (moving && !leader.speed && gap>.8) return false;
       if (d>.001 && !step(partner,target,dt*pace.run,dt)) return true;
       if (moving && d>.001 && Math.cos(partner.yaw-yaw)<.8) return true;
-    } else if (d) {
-      const ratio = Math.min(1,dt*3.2/d);
-      translate(partner,(target.x-q.x)*ratio,(target.z-q.z)*ratio,dt);
+    } else if (moment.kind==='hug' && d>.001) {
+      // Face each other before closing the gap. Let the stride solver see
+      // the true walking speed instead of sliding sideways during the turn.
+      const facing=axis+Math.PI/2;
+      leader.yaw+=MathUtils.clamp(angleDelta(leader.yaw,facing),-6*dt,6*dt);
+      const turn=angleDelta(previous,facing+Math.PI);
+      partner.yaw+=MathUtils.clamp(turn,-6*dt,6*dt);
+      if (Math.abs(turn)<.37) {
+        const paceIn=.52+.55*MathUtils.smoothstep(d,.04,.34);
+        const ratio=Math.min(1,dt*paceIn/d);
+        translate(partner,(target.x-q.x)*ratio,(target.z-q.z)*ratio,dt);
+      }
+      return true;
+    } else if (seated && d > .001) {
+      // Walk the arc first. Turn to the sea only after reaching the seat.
+      const heading = Math.atan2(target.x - q.x, target.z - q.z);
+      const turn = angleDelta(partner.yaw, heading);
+      if (Math.abs(turn) > .8) partner.yaw += MathUtils.clamp(turn, -9 * dt, 9 * dt);
+      else step(partner, target, dt * pace.run, dt);
+      leader.yaw += MathUtils.clamp(angleDelta(leader.yaw, 0), -7 * dt, 7 * dt);
+      return true;
     }
-    const arrived = distance(q,target)<.001;
+    const arrived = distance(q, target) < .001;
     const atSeat = !seated || yaw === 0;
     if (seated) yaw = 0;
     if (moment.kind === 'hug') yaw = axis + Math.PI/2;
@@ -347,6 +426,7 @@ export class WalkPair {
         leader.speed = 0;
         this.stop();
       }
+      if (this.roaming) this.wander(dt);
       return;
     }
     const stride = dt * MathUtils.clamp(pace.brisk + (gap-followDistance)*1.6, pace.walk, pace.run*1.25);

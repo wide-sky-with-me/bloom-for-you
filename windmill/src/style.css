@@ -93,7 +93,7 @@ nav { position: absolute; top: calc(var(--top) + 76px); left: var(--left); }
 }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin: 6px 0 14px; }
 .grid button, #palette button { background: #e3faff10; padding-inline: 4px; }
-#landmarks button:first-child { grid-column: 1/-1; }
+#landmarks button:first-child, #views button:first-child { grid-column: 1/-1; }
 #build { width: 100%; }
 #options, #villager-card {
   top: calc(var(--top) + var(--hit) + 20px);
@@ -101,6 +101,13 @@ nav { position: absolute; top: calc(var(--top) + 76px); left: var(--left); }
   width: min(265px, 100vw - var(--left) - var(--right));
   max-height: calc(100dvh - var(--top) - var(--bottom) - var(--hit) - 20px);
 }
+.local-forecast { padding: 6px 0 12px; border-bottom: 1px solid #93988966; }
+.local-forecast small { font-size: 12px; line-height: 1.65; letter-spacing: 0; }
+.local-forecast a { color: var(--jade); padding: 12px 0 12px 4px; text-underline-offset: 3px; }
+#weather-status:not(:empty) { padding: 5px 0 8px; line-height: 1.55; }
+#local-weather { color: var(--jade); background: #83c2b01c; gap: 6px; padding: 0 10px; }
+#local-weather[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--jade); }
+#weather[data-local=true] { box-shadow: inset 0 0 0 1.5px var(--jade); }
 #options label { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; }
 input[type=checkbox] { width: 18px; height: 18px; }
 #dof-slider { width: 55%; }
@@ -191,7 +198,7 @@ progress { display: block; width: 100%; height: 4px; accent-color: var(--jade); 
   #palette { grid-template-columns: repeat(4, 1fr); }
   #build-panel { max-height: calc(100dvh - var(--top) - var(--bottom) - 112px); overflow-y: auto; overscroll-behavior: contain; }
 }
-@media (max-width: 420px) {
+@media (max-width: 480px) {
   #weather span { display: none; }
   #weather { padding: 0; }
 }
@@ -261,6 +268,17 @@ progress { display: block; width: 100%; height: 4px; accent-color: var(--jade); 
 .together small, #notebook small { color: #716650; }
 .together #lighting [aria-pressed=true] { color: #fffcef; background: #426c50; }
 #ui.together :is(#hint,#sticks), #bubble-layer.together { display: none; }
+#duo {
+  position: absolute; top: calc(var(--top) + 66px); right: var(--right); z-index: 1;
+  display: flex; align-items: center; gap: 2px; padding: 4px; pointer-events: auto;
+}
+#duo button { min-height: max(40px,var(--hit)); font-weight: 600; }
+#play-ran[aria-pressed=true] { background: #965234; color: #fff9ed; }
+#play-lv[aria-pressed=true] { background: #34694e; color: #fff9ed; }
+#duo label { display: flex; align-items: center; font-size: 13px; padding-inline: 10px 4px; margin-left: 3px; border-left: 1px solid #d7ccaf; }
+#partner-name { color: #705c41; }
+#partner-mode { color: inherit; font: inherit; cursor: pointer; border: none; background: transparent; min-height: max(40px,var(--hit)); }
+#ui:has(.panel:not([hidden])) #duo, #ui.in-moment #duo, #ui.indoors #sticks .group { display: none; }
 nav { display: flex; gap: 8px; }
 #life { display: grid; gap: 12px; justify-items: center; }
 #outings { display: flex; gap: 4px; padding: 7px; border-radius: 24px; pointer-events: auto; }
@@ -311,6 +329,18 @@ nav { display: flex; gap: 8px; }
 #walk-action #interact { background: #315e48; color: #fff9dc; }
 #interact kbd { border: 1px solid #fffaeb8f; padding: 0 5px; border-radius: 5px; }
 #walk-info { font-size: 12px; padding: 4px 12px; }
+#ui #encounter {
+  position: absolute; top: calc(var(--top) + 74px); left: 50%; transform: translateX(-50%);
+  min-height: 44px; gap: 8px; padding: 0 17px; border-radius: 24px; white-space: nowrap;
+  background: #214836ef; color: #ffefc2; box-shadow: 0 3px 12px #12261e38, inset 0 0 0 1px #ffefc277;
+}
+#ui #encounter:hover { background: #365f49; }
+@media (max-width: 940px) {
+  #ui #encounter { top: calc(var(--top) + 124px); left: auto; right: var(--right); transform: none; }
+}
+@media (max-height: 520px) {
+  #ui #encounter { top: calc(var(--top) + 60px); left: auto; right: var(--right); transform: none; }
+}
 #walk-pins { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 #walk-pins button { position: absolute; top: 0; left: 0; width: 44px; height: 44px; border-radius: 50%; padding: 0; color: #2c5a40; transition-property: background-color; }
 #walk-pins button::after { content: ''; position: absolute; width: 8px; height: 8px; bottom: -3px; transform: rotate(45deg); background: #fffaeb; }
@@ -318,9 +348,22 @@ nav { display: flex; gap: 8px; }
 .walking header, .walking nav, .walking #sticks, .walking footer { z-index: 1; }
 #ui.walking :is(#sticks .group, #hint), #ui:has(.panel:not([hidden])) #walk-pins { display: none; }
 @media (pointer: coarse), (max-width: 820px) {
+  #ui.indoors:not(:has(.panel:not([hidden]))) #sticks { display: flex; bottom: calc(var(--bottom) + 151px); right: auto; }
   #ui.walking:not(.in-moment):not(:has(.panel:not([hidden]))) #sticks { display: flex; bottom: calc(var(--bottom) + 105px); right: auto; }
   #walk-action kbd { display: none; }
   #walk-bar button { padding-inline: 9px; }
+}
+@media (max-width: 720px) {
+  #duo { top: calc(var(--top) + 110px); }
+  #duo button { padding-inline: 8px; }
+  #ui.walking #encounter { top: calc(var(--top) + 170px); }
+}
+@media (max-width: 355px) {
+  #ui.indoors #duo { top: calc(var(--top) + 162px); }
+}
+@media (max-width: 470px) and (orientation: portrait) {
+  #ui:has(#party:not([hidden])) #duo { top: calc(var(--top) + 162px); }
+  #ui.walking:has(#party:not([hidden])) #encounter { top: calc(var(--top) + 222px); }
 }
 @media (max-width: 700px) {
   #walk, #pier-sunset { padding-inline: 9px; }
@@ -331,6 +374,10 @@ nav { display: flex; gap: 8px; }
 }
 @media (max-height: 510px) and (orientation: landscape) {
   #walk-info { display: none; }
+  #duo { top: calc(var(--top) + 57px); }
+  #ui.walking #encounter { top: calc(var(--top) + 114px); }
+  #ui.indoors:not(:has(.panel:not([hidden]))) #sticks { bottom: var(--bottom); }
+  #ui.indoors footer { left: auto; right: var(--right); transform: none; }
   #walk { padding-inline: 10px; white-space: nowrap; }
   #daily:has(#pier-sunset:not([hidden])) { flex-wrap: wrap; justify-content: center; }
   #ui.walking:not(.in-moment):not(:has(.panel:not([hidden]))) #sticks { bottom: var(--bottom); }

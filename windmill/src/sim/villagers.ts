@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import { WeatherPreset } from '../world/lighting';
-import { TownMap } from '../world/townMap';
+import type { Climate } from '../world/weather';
+import type { WeatherPreset } from '../world/lighting';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { TownMap } from '../world/townMap';
 
 export type VillagerId =
   | 'linnea'
@@ -26,6 +28,8 @@ export interface VillagerAgent {
   pos: THREE.Vector3;
   yaw: number;
   walkPhase: number;
+  stride: number;
+  head: THREE.Object3D;
   route: string[];
   waitTimer: number;
   currentGoal: string;
@@ -95,7 +99,20 @@ const PROFILES: {
   { id: 'owen', name: '欧文', role: '小镇书记官', coatHex: '#556578', lowerHex: '#363d45', hairHex: '#453831', hatStyle: 'none', hatHex: '', startNode: 'lagoon', goal: '沿着西湾湖心亭木栈散步思考' },
 ];
 
-const WEATHER_DIALOGUES: Record<WeatherPreset, [string, string][]> = {
+type ConversationWeather = WeatherPreset | Exclude<Climate,'clear'>;
+const WEATHER_DIALOGUES: Record<ConversationWeather, [string, string][]> = {
+  rain: [
+    ['听见了吗？雨落在面包房的篷布上，像一面小鼓。', '等雨小一点，我们再沿着河岸走。'],
+    ['石板路上有好多小水圈。', '走慢一点，别把鞋子弄湿了。'],
+  ],
+  storm: [
+    ['海风把码头的缆绳都吹紧了。', '去面包房躲一会儿吧，我请你喝热茶。'],
+    ['听，远处有雷声。', '那我们等天晴了再去看灯塔。'],
+  ],
+  cloudy: [
+    ['云影刚刚从麦田移到桥那边了。', '也许下一朵云会飘到我们头顶。'],
+    ['今天云层好厚啊。', '这样的光线拍花刚刚好。'],
+  ],
   mist: [
     ['今早海湾飘来的薄雾好柔和，连远处的灯塔都像水彩画一样。', '是呀，站在这儿听河水声整个人都静下来了。'],
     ['刚路过面包咖啡馆，黄油可颂的香气顺着晨雾飘出老远！', '哈哈，等忙完手头的事咱们一起去喝杯热拿铁。'],
@@ -118,104 +135,111 @@ const WEATHER_DIALOGUES: Record<WeatherPreset, [string, string][]> = {
   ],
 };
 
-function buildSmooth3DVillager(p: (typeof PROFILES)[number]): {
-  group: THREE.Group;
-  leftArm: THREE.Object3D;
-  rightArm: THREE.Object3D;
-  leftLeg: THREE.Object3D;
-  rightLeg: THREE.Object3D;
-} {
+const proportions: Record<VillagerId, {height:number; shoulders:number; face:number}> = {
+  clara:  {height:.94, shoulders:.92, face:1.01},
+  linnea: {height:.97, shoulders:.99, face:.98},
+  bren:   {height:.92, shoulders:1.07,face:1.04},
+  elias:  {height:1.02,shoulders:1.03,face:.99},
+  mira:   {height:.91, shoulders:.90, face:1.02},
+  theo:   {height:.99, shoulders:.95, face:.96},
+  sophie: {height:.95, shoulders:1,   face:1.03},
+  owen:   {height:1,   shoulders:.96, face:.97},
+};
+
+function dressVillager(model: THREE.Group, profile: (typeof PROFILES)[number]) {
   const group = new THREE.Group();
-
-  const skinMat = new THREE.MeshStandardMaterial({ color: '#f4d3be', roughness: 0.75 });
-  const coatMat = new THREE.MeshStandardMaterial({ color: p.coatHex, roughness: 0.82 });
-  const lowerMat = new THREE.MeshStandardMaterial({ color: p.lowerHex, roughness: 0.85 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: p.hairHex, roughness: 0.80 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: '#453126', roughness: 0.78 });
-
-  // Legs (pivoted at hip y = 0.52)
-  const makeLeg = (xOff: number) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(xOff, 0.52, 0);
-    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.28, 6, 10), lowerMat);
-    leg.position.y = -0.20;
-    leg.castShadow = true;
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.10, 0.22), shoeMat);
-    shoe.position.set(0, -0.40, 0.03);
-    shoe.castShadow = true;
-    pivot.add(leg, shoe);
-    group.add(pivot);
-    return pivot;
+  const coat = new THREE.Color(profile.coatHex), trousers = new THREE.Color(profile.lowerHex);
+  const hair = new THREE.Color(profile.hairHex), hat = new THREE.Color(profile.hatHex || profile.coatHex);
+  const source = (name: string) => {
+    const mesh = model.getObjectByName(name);
+    if (!(mesh instanceof THREE.Mesh)) throw new Error('Missing villager part ' + name);
+    return mesh;
   };
-  const leftLeg = makeLeg(-0.11);
-  const rightLeg = makeLeg(0.11);
 
-  // Smooth Tunic / Coat Torso
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.54, 14), coatMat);
-  torso.position.y = 0.76;
-  torso.castShadow = true;
-  torso.receiveShadow = true;
-  group.add(torso);
-
-  // Arms (pivoted at shoulder y = 0.96)
-  const makeArm = (xOff: number) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(xOff, 0.96, 0);
-    const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.24, 6, 10), coatMat);
-    sleeve.position.y = -0.16;
-    sleeve.castShadow = true;
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 10), skinMat);
-    hand.position.y = -0.32;
-    pivot.add(sleeve, hand);
-    group.add(pivot);
-    return pivot;
-  };
-  const leftArm = makeArm(-0.24);
-  const rightArm = makeArm(0.24);
-
-  // Smooth Rounded Head + Hair + Optional Sun-Hat / Beret
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 14), skinMat);
-  head.position.y = 1.24;
-  head.castShadow = true;
-  group.add(head);
-
-  const hairCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.225, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    hairMat
-  );
-  hairCap.position.y = 1.26;
-  hairCap.rotation.x = -0.18;
-  hairCap.castShadow = true;
-  group.add(hairCap);
-
-  // Subtle eyes on front (+Z)
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#2b221e' });
-  for (const ex of [-0.07, 0.07]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), eyeMat);
-    eye.position.set(ex, 1.24, 0.19);
-    group.add(eye);
+  // Blender packs garment shade in pure red, green, blue and cyan. The other
+  // colours belong to the skin, eyes, stitching and leather. Tint once on spawn.
+  function part(name: string, extras: string[] = []) {
+    const mesh = source(name).clone();
+    if (name === 'Shoe') return mesh;
+    mesh.geometry = extras.length
+      ? mergeGeometries([name, ...extras].map(key => source(key).geometry))
+      : mesh.geometry.clone();
+    const colors = mesh.geometry.getAttribute('color');
+    for (let i=0; i<colors.count; i++) {
+      const r=colors.getX(i), g=colors.getY(i), b=colors.getZ(i);
+      if (r && g && b) continue;
+      const paint = r ? coat : g ? (b ? hat : trousers) : hair;
+      const shade = Math.max(r,g,b);
+      colors.setXYZ(i,paint.r*shade,paint.g*shade,paint.b*shade);
+    }
+    return mesh;
   }
+  const costume = ['bren','sophie','mira'].includes(profile.id) ? ['Apron'] : [];
+  const headwear: string[] = [];
+  if (['clara','linnea','mira','sophie'].includes(profile.id)) headwear.push('Bun');
+  if (['owen','elias'].includes(profile.id)) headwear.push('Glasses');
+  if (profile.hatStyle !== 'none') headwear.push(profile.hatStyle === 'straw' ? 'Straw' : 'Beret');
+  const head = part('Face',headwear);
+  const fit = proportions[profile.id];
+  head.geometry.translate(0,-1.02,0);
+  head.position.y = 1.02;
+  head.scale.x = fit.face;
+  const jacket = part('Coat',costume);
+  jacket.scale.x = fit.shoulders;
+  const rightArm = part('Sleeve'), rightLeg = part('Thigh');
+  // Move the sleeve pivot with the fitted shoulder. Keep the shoe and
+  // knee chain uniform so the stride solver retains the same reach.
+  rightArm.position.x *= fit.shoulders;
+  rightArm.scale.x *= fit.shoulders;
+  const shin = part('Shin'), shoe = part('Shoe');
+  shoe.position.sub(shin.position);
+  shin.position.sub(rightLeg.position);
+  rightLeg.add(shin);
+  shin.add(shoe);
 
-  if (p.hatStyle === 'straw') {
-    const hatMat = new THREE.MeshStandardMaterial({ color: p.hatHex, roughness: 0.78 });
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.03, 18), hatMat);
-    brim.position.y = 1.40;
-    brim.castShadow = true;
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.21, 0.13, 16), hatMat);
-    crown.position.y = 1.47;
-    crown.castShadow = true;
-    group.add(brim, crown);
-  } else if (p.hatStyle === 'beret') {
-    const beretMat = new THREE.MeshStandardMaterial({ color: p.hatHex, roughness: 0.80 });
-    const beret = new THREE.Mesh(new THREE.SphereGeometry(0.23, 14, 10), beretMat);
-    beret.scale.set(1.05, 0.45, 1.05);
-    beret.position.set(0.03, 1.43, -0.02);
-    beret.castShadow = true;
-    group.add(beret);
+  function mirror(right: THREE.Mesh) {
+    const left = right.clone();
+    left.position.x *= -1;
+    left.scale.x *= -1;
+    return left;
   }
+  const leftArm = mirror(rightArm), leftLeg = mirror(rightLeg);
+  group.add(jacket,head,leftArm,rightArm,leftLeg,rightLeg);
+  group.scale.setScalar(fit.height);
+  return { group, head, leftArm, rightArm, leftLeg, rightLeg };
+}
 
-  group.scale.setScalar(0.92);
-  return { group, leftArm, rightArm, leftLeg, rightLeg };
+// The sole stays level on the support half-cycle. Solve the two equal leg
+// segments around the ankle target, raising the knee on the returning step.
+function animateVillager(v: VillagerAgent, distance: number, dt: number, elapsed: number) {
+  const reach = .203;
+  const length = .56;
+  v.stride = THREE.MathUtils.damp(v.stride, distance>0 ? 1 : 0, 11,dt);
+  v.walkPhase = (v.walkPhase + distance / (4*reach*v.group.scale.y)) % 1;
+  const phase = v.walkPhase * 2;
+  const step = phase % 1;
+  const travel = reach * v.stride;
+  const planted = (1-2*step)*travel;
+  const returning = (2*step*step*(3-2*step)-1)*travel;
+  const drop = Math.sqrt(length*length-planted*planted) - .004*v.stride;
+  const lift = .087*Math.sin(Math.PI*step)**2*v.stride;
+  function foot(thigh: THREE.Object3D, stance: boolean) {
+    const shin=thigh.children[0], shoe=shin.children[0];
+    const y=stance ? drop : drop-lift;
+    const z=stance ? planted : returning;
+    const bend=Math.acos(Math.min(1,Math.hypot(y,z)/length));
+    thigh.rotation.x=-Math.atan2(z,y)-bend;
+    shin.rotation.x=2*bend;
+    shoe.rotation.x=-thigh.rotation.x-shin.rotation.x;
+  }
+  foot(v.leftLeg,phase<1);
+  foot(v.rightLeg,phase>=1);
+  const swing = Math.cos(Math.PI*phase)*v.stride;
+  v.leftArm.rotation.x = .29*swing;
+  v.rightArm.rotation.x = -.29*swing;
+  v.group.position.y += (drop-length)*v.group.scale.y;
+  v.head.rotation.y = .086*swing + .11*Math.sin(elapsed*.73 + v.name.length);
+  v.head.rotation.x = v.speechTimer>0 ? .055*Math.sin(6*elapsed) : .022*Math.sin(2*elapsed);
 }
 
 export class VillagerSimulation {
@@ -228,11 +252,17 @@ export class VillagerSimulation {
   private doves: { mesh: THREE.Group; baseX: number; baseZ: number; phase: number; airborne: boolean }[] = [];
   private onSelectedUpdated?: (v: VillagerAgent) => void;
 
+  private readonly townMap: TownMap;
+  private readonly bubbleContainer: HTMLElement;
+
   constructor(
-    private townMap: TownMap,
-    private bubbleContainer: HTMLElement,
-    onSelectedUpdated?: (v: VillagerAgent) => void
+    townMap: TownMap,
+    bubbleContainer: HTMLElement,
+    onSelectedUpdated: ((v: VillagerAgent) => void) | undefined,
+    model: THREE.Group,
   ) {
+    this.townMap = townMap;
+    this.bubbleContainer = bubbleContainer;
     this.onSelectedUpdated = onSelectedUpdated;
 
     const ringGeo = new THREE.RingGeometry(0.42, 0.56, 32);
@@ -249,7 +279,7 @@ export class VillagerSimulation {
     this.selectionRing.visible = false;
     this.root.add(this.selectionRing);
 
-    this.spawnVillagers();
+    this.spawnVillagers(model);
     this.spawnBirds();
   }
 
@@ -289,13 +319,13 @@ export class VillagerSimulation {
     return best;
   }
 
-  private spawnVillagers(): void {
+  private spawnVillagers(model: THREE.Group): void {
     for (const prof of PROFILES) {
       const start = this.nodeById(prof.startNode);
       const y = this.townMap.getSurfaceHeight(start.x, start.z);
       const pos = new THREE.Vector3(start.x, y, start.z);
 
-      const { group, leftArm, rightArm, leftLeg, rightLeg } = buildSmooth3DVillager(prof);
+      const { group, head, leftArm, rightArm, leftLeg, rightLeg } = dressVillager(model,prof);
       group.position.copy(pos);
 
       const bubbleEl = document.createElement('div');
@@ -309,7 +339,9 @@ export class VillagerSimulation {
         accentHex: prof.coatHex,
         pos,
         yaw: 0,
-        walkPhase: Math.random() * 6.28,
+        walkPhase: Math.random(),
+        stride: 0,
+        head,
         route: [],
         waitTimer: 1.5 + Math.random() * 3.5,
         currentGoal: prof.goal,
@@ -430,7 +462,7 @@ export class VillagerSimulation {
     dt: number,
     elapsed: number,
     camera: THREE.Camera,
-    weather: WeatherPreset,
+    weather: ConversationWeather,
     viewportW: number,
     viewportH: number
   ): void {
@@ -445,12 +477,13 @@ export class VillagerSimulation {
         }
       }
 
+      let distance = 0;
       if (v.route.length > 0) {
         const targetNode = this.nodeById(v.route[0]);
         const dx = targetNode.x - v.pos.x;
         const dz = targetNode.z - v.pos.z;
         const dist = Math.hypot(dx, dz);
-        const speed = 2.05;
+        const speed = 1.06;
 
         const targetYaw = Math.atan2(dx, dz);
         // Smooth shortest-angle turn
@@ -465,22 +498,12 @@ export class VillagerSimulation {
             v.waitTimer = 3.5 + Math.random() * 5.0;
           }
         } else {
-          v.pos.x += (dx / dist) * speed * dt;
-          v.pos.z += (dz / dist) * speed * dt;
-          v.walkPhase += dt * 7.5;
+          // Finish turning toward the next street before stepping forward.
+          distance = speed * dt * Math.max(0, Math.cos(targetYaw - v.yaw));
+          v.pos.x += (dx / dist) * distance;
+          v.pos.z += (dz / dist) * distance;
         }
-
-        const swing = Math.sin(v.walkPhase) * 0.45;
-        v.leftLeg.rotation.x = swing;
-        v.rightLeg.rotation.x = -swing;
-        v.leftArm.rotation.x = -swing * 0.75;
-        v.rightArm.rotation.x = swing * 0.75;
       } else {
-        v.leftLeg.rotation.x *= 0.85;
-        v.rightLeg.rotation.x *= 0.85;
-        v.leftArm.rotation.x *= 0.85;
-        v.rightArm.rotation.x *= 0.85;
-
         v.waitTimer -= dt;
         if (v.waitTimer <= 0) {
           const curId = this.nearestNodeId(v.pos.x, v.pos.z);
@@ -494,6 +517,7 @@ export class VillagerSimulation {
       v.pos.y = this.townMap.getSurfaceHeight(v.pos.x, v.pos.z);
       v.group.position.copy(v.pos);
       v.group.rotation.y = v.yaw;
+      animateVillager(v,distance,dt,elapsed);
 
       if (v.speechText) {
         const headWorld = v.pos.clone().add(new THREE.Vector3(0, 1.85, 0));

@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { byId, notify, updateQuery } from './interface';
 import { setIcon } from './icons';
-import { WalkMap, WalkPair, type PairPose, type Invitation } from './sim/walk';
+import { WalkMap, WalkPair, type PairPose, type Invitation, type Resident, type CompanionMode } from './sim/walk';
 import { cottage, picnicCenter, pierCenter, outings, type Outing } from './tour';
 import { surfaceHeight } from './world/terrain';
+import { cake } from './birthday/rules';
 import type { createNavigation } from './navigation';
 import type { createHome } from './world/ourHome';
 import type { createGarden } from './world/garden';
@@ -21,6 +22,8 @@ interface WalkScene {
   store: ReturnType<typeof worldStore>;
   openBook: () => void;
   sunset: () => void;
+  celebrating: () => boolean;
+  onControl: (index: Resident, mode: CompanionMode) => void;
 }
 type Icon = Parameters<typeof setIcon>[1];
 type Spot = {
@@ -30,7 +33,7 @@ type Spot = {
 const ground = (x: number, z: number, height = 0) => new THREE.Vector3(x, surfaceHeight(x, z) + height, z);
 const distance = (a: THREE.Vector3, b: THREE.Vector3) => Math.hypot(a.x - b.x, a.z - b.z);
 
-export function createStroll({ home, garden, nav, town, atmosphere, camera, store, openBook, sunset }: WalkScene) {
+export function createStroll({ home, garden, nav, town, atmosphere, camera, store, openBook, sunset, celebrating, onControl }: WalkScene) {
   const { state } = store;
   home.table.add(garden.bouquet);
   const ui = byId('ui'), panel = byId('stroll'), layer = byId('walk-pins');
@@ -169,7 +172,7 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
       release.querySelector('span')!.textContent = kind === 'hug' ? '取消拥抱' : '取消去海边';
       release.focus({preventScroll:true});
     }
-    byId('location').textContent = kind === 'sunset' ? '去海边看日落' : '等小绿靠近';
+    byId('location').textContent = kind === 'sunset' ? '去海边看日落' : pair.active ? '等小冉靠近' : '等小绿靠近';
     persist();
   }
   hold.onclick = () => invite('hold');
@@ -197,19 +200,31 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
     stop.hidden = false;
   }
 
-  function toggleFollow() {
+  function control(index: Resident) {
     if (!pair) return;
     endMoment();
-    pair.following = !pair.following;
-    notify(pair.following ? '小绿　我来啦！' : '小绿　好，我在这里等你。');
+    cancel();
+    nav.release();
+    pair.control(index);
+    syncCompanion();
+    persist();
+  }
+  function setMode(mode: CompanionMode) {
+    if (!pair) return;
+    endMoment();
+    pair.setMode(mode);
     persist();
     syncCompanion();
   }
   function syncCompanion() {
-    companion.querySelector('span')!.textContent = pair?.following ? '让小绿等我' : '叫回小绿';
+    if (!pair) return;
+    const name = pair.active ? '小冉' : '小绿';
+    companion.querySelector('span')!.textContent = pair.following ? '让' + name + '等我' : '叫回' + name;
+    byId('pair-actions').setAttribute('aria-label', '和' + name + '一起');
+    onControl(pair.active, pair.mode);
   }
 
-  companion.onclick = toggleFollow;
+  companion.onclick = () => setMode(pair?.following ? 'wait' : 'follow');
   action.onclick = () => { if (closest) use(closest); };
   stop.onclick = cancel;
   route.onchange = () => {
@@ -228,11 +243,13 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
       partner: { x: x + (back ? -.56 : .56), z, yaw: yaw-.22 }, following: true };
   }
 
-  function enter(place?: Outing) {
-    map ??= new WalkMap([...town.structures, ...garden.trunks]);
+  function enter(place?: Outing, active: Resident = 0, mode?: CompanionMode) {
+    map ??= new WalkMap([...town.structures, ...garden.obstacles, ...(celebrating() ? [cake] : [])]);
     const pose = !place && state.walk ? state.walk : spawn(place);
-    const reachable = map.route(ground(pose.leader.x,pose.leader.z), ground(pose.partner.x,pose.partner.z));
+    const reachable = map.route(ground(pose.leader.x, pose.leader.z), ground(pose.partner.x, pose.partner.z));
     pair = new WalkPair(map, reachable ? pose : spawn());
+    pair.control(active);
+    if (mode) pair.setMode(mode);
     if (!reachable) notify('原来的落脚点被挡住了，已回到小花园。');
     home.walk(pair);
     focus.copy(pair.leader.position);
@@ -283,7 +300,7 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
     route.options.length = 1;
     pins = [];
     for (const s of town.structures) s.root.visible = true;
-    for (const tree of garden.trunks) tree.root.visible = true;
+    for (const tree of garden.obstacles) tree.root.visible = true;
     garden.shell.visible = true;
   }
 
@@ -296,7 +313,7 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
     };
     const mill = town.structures.find(s => s.kind === 'windmill')?.root;
     const fountain = town.structures.find(s => s.kind === 'fountain')?.root;
-    const objects = [home.actors[1], garden.yard, garden.deck, garden.picnic, ...town.bridgeModels, town.terrainMesh];
+    const objects = [...home.actors, garden.yard, garden.meadow, garden.deck, garden.picnic, ...town.bridgeModels, town.terrainMesh];
     for (const model of [garden.shell, garden.plate, mill, fountain]) {
       if (model?.visible) objects.push(model);
     }
@@ -305,12 +322,12 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
     const { x, y, z } = hit.point;
     // Resolve the nearest visible surface first, even when a person stands in front of the door.
     for (let item: THREE.Object3D | null = hit.object; item; item = item.parent) {
-      if (item === home.actors[1]) return toggleFollow();
+      if (item === home.actors[0] || item === home.actors[1]) return control(item===home.actors[0]?0:1);
       if (item === garden.post) return activate('mail');
       if (item === garden.shell) return activate('house');
       if (item === mill) return activate('mill');
       if (item === fountain) return activate('fountain');
-      if (item === garden.yard && x > cottage[0] + 1.24 && z > cottage[2] + 3.2 && z < cottage[2] + 5.3) return activate('bloom');
+      if ((item === garden.yard || item === garden.meadow) && x > cottage[0] + 1.24 && z > cottage[2] + 3.2 && z < cottage[2] + 5.3) return activate('bloom');
       if (item === garden.plate || (item === garden.picnic && y > picnicCenter[1] + .01 && z > picnicCenter[2] && z < picnicCenter[2] + 1.2)) return activate('fruit');
       if (item === garden.deck && y > pierCenter[1] + .95 && z > pierCenter[2] + 1.2) return activate('bulb');
     }
@@ -340,14 +357,14 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
         release.querySelector('span')!.textContent = '起身';
       }
       if (framed === 'hug') release.querySelector('span')!.textContent = '松开拥抱';
-      byId('location').textContent = {hold:'牵手散步', hug:'抱抱小绿', sunset:'一起看日落'}[framed];
+      byId('location').textContent = {hold:'牵手散步', hug:'抱抱'+(pair.active?'小冉':'小绿'), sunset:'一起看日落'}[framed];
       persist();
     }
     if (!pair.destination && marker.visible) {
       const ready = pending;
       cancel();
       if (ready && distance(pair.leader.position, ready.stand) <= ready.range) use(ready);
-      else if (distance(pair.leader.position, marker.position) > .1) notify('小绿在前面等你，叫她一起走吧。');
+      else if (distance(pair.leader.position, marker.position) > .1) notify('同伴在前面等你，叫回来一起走吧。');
       if (!pair) return;
     }
     const p = pair.leader.position, q = pair.partner.position;
@@ -379,6 +396,7 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
       s.root.visible = !occludes(s.x,s.z,s.radius+.3, s.windmillSails ? 7 : 4.2);
     }
     for (const tree of garden.trunks) tree.root.visible = !occludes(tree.x, tree.z, 1.75, 5);
+    for (const vine of garden.vines) vine.root.visible = !occludes(vine.x,vine.z,.57,4.7);
     garden.shell.visible = !occludes(cottage[0],cottage[2],4,4.3);
     closest = undefined;
     let nearest = Infinity;
@@ -402,6 +420,14 @@ export function createStroll({ home, garden, nav, town, atmosphere, camera, stor
       actionLabel.textContent = closest.label();
     }
   }
-  return { enter, leave, move, draw, click, invite, layoutChanged, flush, cancel() { cancel(); endMoment(); },
-    get active() { return !!pair; } };
+  function refreshObstacles() {
+    if (pair) {
+      const {active,mode}=pair;
+      leave(false);
+      map = undefined;
+      enter(undefined,active,mode);
+    } else map = undefined;
+  }
+  return { enter, leave, move, draw, click, control, setMode, invite, layoutChanged, refreshObstacles, flush, cancel() { cancel(); endMoment(); },
+    get active() { return !!pair; }, get walker() { return pair?.leader.position; } };
 }

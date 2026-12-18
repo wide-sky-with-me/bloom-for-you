@@ -1,6 +1,6 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector2, Vector3 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { chapterAt, chapters, duration, outingPose, outings, overviewDistance, sampleRoute, viewpoints, type Outing, type Pose } from './tour';
+import { chapterAt, chapters, duration, outingPose, outings, overviewDistance, sampleRoute, walkEyeOffset, viewpoints, type Outing, type Pose } from './tour';
 import { setIcon } from './icons';
 import { pace } from './sim/walk';
 
@@ -20,6 +20,7 @@ export function createNavigation(
   camera: PerspectiveCamera,
   canvas: HTMLCanvasElement,
   onDestination: (id: string, source: 'user' | 'playback') => void,
+  celebrating: () => boolean,
 ) {
   const controls = new OrbitControls(camera, canvas);
   controls.minDistance = 2;
@@ -216,8 +217,7 @@ export function createNavigation(
   function beginWalk(focus: Vector3, seaside: boolean) {
     change({ type: 'walk', focus });
     controls.target.copy(focus);
-    const back = seaside ? -1 : 1;
-    camera.position.set(1.08 * back, 2.58, 5.16 * back).multiplyScalar(camera.aspect < .75 ? 1.24 : 1).add(focus);
+    camera.position.copy(walkEyeOffset(camera.aspect,seaside)).add(focus);
     controls.update();
   }
   function framePair(kind?: 'hug' | 'sunset' | 'hold', yaw = 0) {
@@ -258,8 +258,8 @@ export function createNavigation(
     if (y) elevate(y * speed * dt);
   }
 
-  function update(dt: number) {
-    if (motion.type !== 'walk') move(Math.min(dt, .1));
+  function update(dt: number, indoors = false) {
+    if (!indoors && motion.type !== 'walk') move(Math.min(dt, .1));
     let pose: Pose | undefined;
     switch (motion.type) {
       case 'walk':
@@ -299,7 +299,7 @@ export function createNavigation(
         }
         break;
       case 'outing':
-        pose = outingPose(motion.place, camera.aspect);
+        pose = outingPose(motion.place, camera.aspect, celebrating());
         break;
       case 'follow':
         pose = {

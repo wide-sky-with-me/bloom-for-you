@@ -92,6 +92,7 @@ export function sampleRoute(time: number, aspect = 1.6): Pose {
 
 export const viewpoints = [
   { id: 'aerial', label: '全岛俯瞰', eye: [2, 93, 92], aim: [0, 0, 4] },
+  { id: 'wisteria', label: '紫藤花廊', eye: [4.92, 2.09, 35.83], aim: [7.26, 1.97, 41.83] },
   { id: 'lagoon', label: '西湾凉亭', eye: [-53, 8, 18], aim: [-45, 1.8, 5] },
   { id: 'hall', label: '北岸市政厅', eye: [-4, 8, -7], aim: [-10, 4, -21] },
   { id: 'market', label: '河畔集市', eye: [6, 6, 4], aim: [10, 2, -4] },
@@ -105,7 +106,7 @@ export const pierCenter: Vector3Tuple = [8, .54, 50];
 export const outings = [
   { id: 'home', label: '我们家', center: cottage, indoor: true, offset: [.38, 2.65, 9.66], focus: 1.5, width: 9.25 },
   { id: 'tea', label: '午后三点半', center: cottage, indoor: true, offset: [.28, 1.45, 4.1], focus: .98, width: 3.85 },
-  { id: 'garden', label: '小花园', center: [5, 1.17, 36.35], indoor: false, offset: [1.74, 3.34, 7.9], focus: 1.62, width: 5.2 },
+  { id: 'garden', label: '小花园', center: [5, 1.17, 36.35], indoor: false, offset: [.66, 1.36, 6.33], focus: 1.23, width: 5.2 },
   { id: 'picnic', label: '樱花野餐', center: picnicCenter, indoor: false, offset: [1.3, 2.55, 4.9], focus: .82, width: 4.7 },
   { id: 'pier', label: '海边栈桥', center: pierCenter, indoor: false, offset: [-.58, 1.61, -5.16], focus: .98, width: 4.4 },
 ] as const satisfies ReadonlyArray<{
@@ -114,7 +115,13 @@ export const outings = [
 }>;
 export type Outing = typeof outings[number];
 
-export function outingPose(place: Outing, aspect: number): Pose {
+export function outingPose(place: Outing, aspect: number, celebrating = false): Pose {
+  if (celebrating && place.id === 'garden') {
+    const aim = new Vector3(5, 1.92, 38.12);
+    const distance = Math.max(6.45, 3.21 / (aspect * Math.tan(MathUtils.degToRad(fieldOfView(aspect)/2))));
+    const eye = new Vector3(.03,.154,1).setLength(distance).add(aim);
+    return {eye, aim};
+  }
   const aim = new Vector3(...place.center);
   const eye = aim.clone().add(new Vector3(...place.offset));
   aim.y += place.focus;
@@ -123,4 +130,10 @@ export function outingPose(place: Outing, aspect: number): Pose {
   const distance = place.width / (2 * aspect * Math.tan(halfAngle));
   eye.sub(aim).clampLength(distance, 310).add(aim);
   return { eye, aim };
+}
+
+export function walkEyeOffset(aspect:number,seaside:boolean) {
+  const back=seaside ? -1 : 1;
+  const narrow=aspect<.75;
+  return new Vector3(1.08*back, narrow && !seaside ? 1.65 : 2.58, (narrow ? 5.6 : 5.16)*back);
 }

@@ -90,6 +90,12 @@ export const bridges = [-4, -27, 29].map(x => ({
   x, z: riverCenterZ(x), yaw: -Math.atan(riverSlopeDzDx(x)), base: .72, stone: x === -4,
 }));
 
+export const slabHeight = .033;
+
+export function pathX(z:number) {
+  return cottage[0] + (pierCenter[0]-cottage[0])*smoothstep(37.45,41.7,z);
+}
+
 // Mirror the board widths and the crown of the exported stone and wooden bridge decks.
 export function surfaceHeight(x: number, z: number) {
   const ground = sampleIslandHeight(x, z);
@@ -103,6 +109,11 @@ export function surfaceHeight(x: number, z: number) {
   const steps = z - cottage[2];
   if (Math.abs(x - cottage[0]) < 1.18 && steps >= 3.3 && steps < 4.22) {
     return Math.max(ground, cottage[1] - .145 - Math.floor((steps - 3.3) / .3) * .14);
+  }
+  // Ease over the bevels while keeping both feet on the central stones.
+  if (z >= 36.15 && z < 41.32) {
+    const edge = smoothstep(1.24,.94,Math.abs(x-pathX(z)));
+    return ground + slabHeight*edge*smoothstep(36.15,36.29,z);
   }
   for (const b of bridges) {
     const dx = x - b.x, dz = z - b.z;

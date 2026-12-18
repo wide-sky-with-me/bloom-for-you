@@ -6,6 +6,7 @@
     <meta name="theme-color" content="#102734" />
     <link rel="icon" href="/windmill.svg" />
     <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/birthday/birthday.css" />
     <title>小绿和小冉的家 · 风车海湾岛</title>
   </head>
   <body>
@@ -34,12 +35,24 @@
         </div>
       </header>
 
+      <div id="duo" class="glass" role="group" aria-label="选择操控角色和同伴动作" hidden>
+        <button id="play-ran" aria-pressed="true" title="操控小冉">小冉</button>
+        <button id="play-lv" aria-pressed="false" title="操控小绿">小绿</button>
+        <label><span id="partner-name">小绿</span>
+          <select id="partner-mode" aria-labelledby="partner-name">
+            <option value="follow">跟随我</option>
+            <option value="free">自由活动</option>
+            <option value="wait">原地等我</option>
+          </select>
+        </label>
+      </div>
       <nav aria-label="海岛探索">
         <button id="places-toggle" class="glass" aria-controls="places" aria-expanded="false">
           <i data-icon="map"></i>目的地<i data-icon="down"></i>
         </button>
         <button id="letter" class="glass" title="翻相册、留纸条"><i data-icon="mail"></i>回忆册</button>
         <button id="return" class="glass" data-place="home" hidden><i data-icon="house"></i>回家</button>
+        <button id="party" class="glass" data-place="garden" hidden><i data-icon="heart"></i>生日会</button>
         <section id="places" class="panel glass" hidden>
           <div class="between"><h2>海岛地标</h2><button data-close data-icon="close" aria-label="收起目的地"></button></div>
           <div class="grid" id="landmarks"></div>
@@ -53,6 +66,14 @@
       </nav>
       <aside id="options" class="panel glass" hidden>
         <div class="between"><h2>场景设置</h2><button data-close data-icon="close" aria-label="收起设置"></button></div>
+        <section class="local-forecast" aria-label="当地天气">
+          <div class="between">
+            <button id="local-weather" aria-pressed="false" aria-describedby="weather-privacy"><i data-icon="locate"></i><span>当地天气</span></button>
+            <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo ↗</a>
+          </div>
+          <p id="weather-status" role="status"></p>
+          <small id="weather-privacy">开启后每 15 分钟同步，仅发送约 10 公里精度的坐标。切换手动天气即可停止。</small>
+        </section>
         <label>昼夜流转<input type="checkbox" id="btn-auto-cycle" /></label>
         <label>室内透视<input type="checkbox" id="btn-xray-roof" /></label>
         <label>居民对话气泡<input type="checkbox" id="bubbles" /></label>
@@ -78,11 +99,13 @@
           <button data-height="-1" data-icon="down" aria-label="降低"></button>
         </div>
       </div>
+      <button class="glass" id="encounter" aria-live="polite" hidden><i data-icon="meteor"></i><span></span></button>
       <div id="walk-pins" hidden></div>
       <footer>
         <section id="life" aria-label="两个人的日常">
           <div id="daily">
             <button id="moment" class="glass"><i data-icon="tea"></i><span>一起喝茶</span></button>
+            <button id="make-wish" class="glass" hidden><i data-icon="moon"></i>许愿看星空</button>
             <button id="walk" class="glass"><i data-icon="walk"></i>一起散步</button>
             <button id="pier-sunset" class="glass" hidden><i data-icon="sunset"></i>看日落</button>
           </div>
@@ -138,18 +161,60 @@
     </div>
     <button id="restore" class="glass" data-icon="eye" title="显示界面 (H)" aria-label="显示界面" hidden></button>
     <div id="toast" class="glass" role="status" hidden></div>
+    <dialog id="star-night" aria-label="小绿的生日星空">
+      <canvas id="constellations" aria-hidden="true"></canvas>
+      <div class="night-top">
+        <div class="dedication">12 · 21 <span>给小绿的星空</span></div>
+        <button id="skip-gift">直接看星空</button>
+        <button id="leave-sky" aria-label="回到生日会" autofocus><i data-icon="close"></i></button>
+      </div>
+      <div id="wishes">
+        <div id="camera-controls">
+          <video id="mirror" muted playsinline hidden></video>
+          <button id="use-camera" aria-pressed="false"><i data-icon="camera"></i><span>开启手势</span></button>
+          <div id="camera-state" role="status">仅在本机识别，不保存画面</div>
+        </div>
+        <div class="wish-bar">
+          <div id="wish-stars" aria-hidden="true"><span>✦</span><span>✦</span><span>✦</span></div>
+          <div id="wish-hint" role="status">做手势或点按，点亮三颗星</div>
+          <div class="wish-buttons">
+            <button data-wish="bloom" aria-pressed="false"><i data-icon="wave"></i>张掌<span>星花</span></button>
+            <button data-wish="meteor" aria-pressed="false"><i data-icon="meteor"></i>握拳<span>流星</span></button>
+            <button data-wish="heart" aria-pressed="false"><i data-icon="heart"></i>比耶<span>爱心</span></button>
+          </div>
+          <button id="skip-wishes">直接看祝福</button>
+        </div>
+      </div>
+      <div id="greeting" hidden>
+        <h2>小绿，生日快乐</h2>
+        <p>往后的每一岁，我都想陪你这样看星星。</p>
+        <button id="read-letter"><i data-icon="mail"></i>拆开小冉的信</button>
+        <button id="again">再许一次愿</button>
+      </div>
+      <article id="love-letter" tabindex="-1" aria-label="小冉的信" hidden>
+        <div class="letter-date">风车海湾岛　十二月二十一日</div>
+        <h2>老婆小绿，生日快乐。</h2>
+        <p>偷偷告诉你，布置这座小岛的时候，我最喜欢的地方，是从家门口到海边那一小段路。</p>
+        <p>几步就能走完，可我总想牵着你的手，走慢一点。听你讲今天遇到的小事，看你蹲下来逗逗小猫，等风车再转一圈。</p>
+        <p>新的一岁，愿你有好多好多可以偷懒的下午，有勇气去做一直想做的事。哪天累了，回家就好。我把茶泡好，蛋糕上最大那颗草莓也留给你。</p>
+        <p>今晚的星星都听你的。我的愿望很小，明天醒来，还能听见你叫我一声「小冉子」。</p>
+        <div class="signature">爱你的老公　小冉</div>
+        <button id="fold-letter">收好信，再看一会儿星星</button>
+      </article>
+    </dialog>
     <dialog class="glass" id="about">
       <div class="between"><h2>海岛漫游指南</h2><button data-icon="close" aria-label="关闭操作说明"></button></div>
       <p>小绿和小冉住在岛南边，沿着花园的石板路就能走到海边。</p>
       <dl>
-        <dt>双人散步</dt><dd>点「一起散步」，再点地面、用 WASD、方向键或手机摇杆走路。拖动环视，Shift 快走。选「走到…」自动带路，按 Esc 停下。小绿可以等你，也可以跟上来。</dd>
-        <dt>和小绿一起</dt><dd>散步时点「牵手」并肩走，点「拥抱」靠近彼此，或点「看日落」一起走到栈桥尽头坐下。拖动可以换角度，按 Esc 结束互动。</dd>
+        <dt>切换角色</dt><dd>在屋里或散步时，点人物或右上角的名字来操控小冉或小绿。点空地、按 WASD 或方向键、推手机摇杆都能走动。另一人可以跟随、自由活动或原地等你。</dd>
+        <dt>双人散步</dt><dd>点「一起散步」出门，拖动环视，Shift 快走。选「走到…」自动带路，按 Esc 停下。</dd>
+        <dt>两个人一起</dt><dd>散步时点「牵手」并肩走，点「拥抱」靠近彼此，或点「看日落」一起走到栈桥尽头坐下。拖动可以换角度，按 Esc 结束互动。</dd>
         <dt>沿途互动</dt><dd>点物件上的图标走近互动，也可以靠近后按 E。位置、物件和营造布局自动保存在当前浏览器。</dd>
-        <dt>两人日常</dt><dd>点茶桌或「一起喝茶」靠近茶桌。到花园、樱花树下或栈桥上，点人物或动作按钮一起挥手、跳舞。点「我们家」回到全屋。</dd>
+        <dt>两人日常</dt><dd>进屋后两人会各自走动。点茶桌或「一起喝茶」让两人回到桌边，移动或切换角色就能离开。到花园、樱花树下或栈桥上，点人物或动作按钮一起挥手、跳舞。</dd>
         <dt>回忆册</dt><dd>点沙发、厨房或相框翻看照片，点院门的红信箱也能翻开回忆册。每张照片下面都可以留纸条。</dd>
         <dt>分镜导览</dt><dd>按 T 播放或暂停。拖动时间条定位，点章节或按 1–5 跳转。拖动画面即可接管镜头。</dd>
         <dt>自由漫游</dt><dd>拖动环视，滚轮或双指缩放。右键拖动、摇杆或 WASD 移动，Q 降低，E 升高，Shift 加速。空格切换环绕。</dd>
-        <dt>光照天气</dt><dd>点右上角切换日间、日落和夜晚，按 C 切换晴空、薄雾和飘雪。场景设置中可开启昼夜流转。</dd>
+        <dt>光照天气</dt><dd>点右上角切换日间、日落和夜晚，按 C 切换晴、雾、雪、云、雨和雷雨。场景设置中可开启当地天气和昼夜流转。</dd>
         <dt>岛上生活</dt><dd>在「目的地」选择居民，跟随或传话。进入「海岛营造」后，选中物件再点草地放置。可用「重置海岛」恢复默认布局。</dd>
         <dt>取景</dt><dd>H 隐藏或显示界面，P 保存无界面的图片，F 切换全屏。Esc 关闭面板或退出营造。</dd>
       </dl>

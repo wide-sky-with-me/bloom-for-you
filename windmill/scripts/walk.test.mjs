@@ -232,10 +232,74 @@ test('when arriving on the opposite side, the partner goes behind the leader to 
   });
   pair.invite('sunset');
   for (let i=0; i<120; i++) {
+    const from=pair.partner.position.clone();
     pair.update(1/60,new Vector3());
+    const {yaw,position}=pair.partner;
+    const move=position.clone().sub(from).setY(0);
+    if(move.lengthSq()>1e-8) assert.ok(move.normalize().dot(new Vector3(Math.sin(yaw),0,Math.cos(yaw)))>.65);
     assert.ok(pair.leader.position.distanceTo(pair.partner.position) >= .56);
     assert.ok(pair.map.open(pair.partner.position.x,pair.partner.position.z));
   }
   assert.equal(pair.moment.ready,true);
   assert.equal(pair.partner.yaw,0);
+});
+
+test('a hug from very close range does not require a backward step',()=>{
+  const pair=new WalkPair(new WalkMap([]),{
+    leader:{x:5,z:40,yaw:0},partner:{x:5.55,z:40,yaw:0},following:true,
+  });
+  pair.control(1);
+  pair.invite('hug');
+  for(let i=0;i<90;i++) {
+    const from=pair.partner.position.clone();
+    pair.update(1/60,new Vector3());
+    const {yaw,position}=pair.partner;
+    assert.ok(position.clone().sub(from).dot(new Vector3(Math.sin(yaw),0,Math.cos(yaw)))>=-1e-6);
+  }
+  assert.ok(pair.moment.ready);
+});
+
+test('a hug invitation turns the partner toward the approach before she takes a step', () => {
+  const pair=new WalkPair(new WalkMap([]),origin);
+  pair.invite('hug');
+  for(let frame=0; frame<120 && !pair.moment.ready; frame++) {
+    const before=pair.partner.position.clone();
+    pair.update(1/60,new Vector3());
+    const {position,yaw,speed}=pair.partner;
+    const move=position.clone().sub(before).setY(0);
+    if(move.lengthSq()>1e-8) {
+      const forward=new Vector3(Math.sin(yaw),0,Math.cos(yaw));
+      assert.ok(move.normalize().dot(forward)>.65,'sideways slide on frame '+frame);
+      assert.ok(speed<=1.11,'ran through the last step');
+    }
+  }
+  assert.ok(pair.moment.ready);
+});
+
+test('control changes hands without swapping identities, routes or save slots', () => {
+  const pair=new WalkPair(new WalkMap([]),origin,()=>.61);
+  const start=pair.snapshot();
+  pair.go(new Vector3(8,0,50));
+  pair.control(1);
+  assert.equal(pair.destination,undefined);
+  assert.deepEqual(pair.snapshot(),start);
+  pair.setMode('wait');
+  for(let f=0;f<60;f++)pair.update(1/60,new Vector3(0,0,.86));
+  const end=pair.snapshot();
+  assert.deepEqual(end.leader,start.leader);
+  assert.ok(end.partner.z>start.partner.z+.7);
+  pair.control(0);
+  assert.equal(pair.leader.position.z,start.leader.z);
+  assert.equal(pair.partner.position.z,end.partner.z);
+  pair.setMode('free');
+  let moved=0;
+  for(let f=0;f<480;f++) {
+    const before=pair.partner.position.clone();
+    pair.update(1/60,new Vector3());
+    moved+=pair.partner.position.distanceTo(before);
+    assert.ok(pair.map.open(pair.partner.position.x,pair.partner.position.z));
+    assert.ok(pair.partner.position.distanceTo(pair.leader.position)>.53);
+  }
+  assert.ok(moved>.5);
+  assert.deepEqual(pair.snapshot().leader,start.leader);
 });

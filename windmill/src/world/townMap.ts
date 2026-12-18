@@ -11,6 +11,7 @@ import {
 } from '../shaders/hd2dShaders.ts';
 import { type AssetBundle, millAxle } from './assets.ts';
 import { cottage, picnicCenter, pierCenter } from '../tour.ts';
+import { createMeadow, leafLighting } from './meadow.ts';
 
 function inHomeGarden(x: number, z: number, radius = 0) {
   return (Math.abs(x - cottage[0]) < 5.95 + radius && z > cottage[2] - 3 - radius && z < cottage[2] + 5.75 + radius)
@@ -106,6 +107,52 @@ const ROAD_SEGMENTS: [number, number, number, number][] = [
   [29, -4.5, 43, -4.5],
 ];
 
+// One indexed stalk is shared across all patches. The curved leaf tips and the
+// alternating grains break up the silhouette even in a low, side-on view.
+function wheatStalk() {
+  const positions: number[] = [], colors: number[] = [], indices: number[] = [];
+  function vertex(x: number, y: number, z: number, shade: string) {
+    positions.push(x + .22*y*y, y, z);
+    new THREE.Color(shade).toArray(colors, colors.length);
+    return positions.length/3-1;
+  }
+  const stem = '#c2b050', ripe = '#f7c662', husk = '#ffe095';
+  for (const [x,z] of [[1,0],[0,1]]) {
+    let previous = -1;
+    for (const [y,r] of [[0,.018],[.36,.014],[.674,.011],[.863,.005]]) {
+      const shade = y < .3 ? '#7d8336' : stem;
+      const i = vertex(-r*x,y,-r*z,shade);
+      vertex(r*x,y,r*z,shade);
+      if (previous>=0) indices.push(previous,previous+1,i, i,previous+1,i+1);
+      previous=i;
+    }
+  }
+  for (let k=0;k<4;k++) {
+    const a=2.4*k, x=Math.cos(a), z=Math.sin(a), y=.13+k*.116;
+    const i=vertex(0,y,0,'#879542');
+    vertex(x*.076-z*.031,y+.186,z*.076+x*.031,'#bdaf43');
+    vertex(x*.076+z*.031,y+.186,z*.076-x*.031,'#92923d');
+    vertex(x*.205,y+.285,z*.205,'#dacf61');
+    vertex(x*.322,y+.251,z*.322,'#e2c455');
+    indices.push(i,i+1,i+2,i+1,i+3,i+2,i+2,i+3,i+4);
+  }
+  for (let k=0;k<10;k++) {
+    const a=k*2.91, x=Math.cos(a), z=Math.sin(a), y=.65+k*.019;
+    const i=vertex(0,y,0,'#cc872d');
+    vertex(x*.026-z*.018,y+.029,z*.026+x*.018,ripe);
+    vertex(x*.026+z*.018,y+.029,z*.026-x*.018,husk);
+    vertex(x*.039,y+.062,z*.039,ripe);
+    vertex(x*.071,y+.141,z*.071,husk);
+    indices.push(i,i+1,i+2,i+1,i+3,i+2,i+2,i+3,i+4);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 export class TownMap {
   public readonly root = new THREE.Group();
   public readonly waterUniforms: WaterUniforms;
@@ -118,7 +165,10 @@ export class TownMap {
 
   private structuresGroup = new THREE.Group();
   private wheatGroup = new THREE.Group();
-  private shrubs?: THREE.InstancedMesh<THREE.IcosahedronGeometry, THREE.MeshStandardMaterial>;
+  private shrubs?: THREE.InstancedMesh;
+  private hedgeCrown?: THREE.BufferGeometry;
+  private grove: {mesh: THREE.BatchedMesh; roots: THREE.Group[]}[] = [];
+  private meadow?: ReturnType<typeof createMeadow>;
   private boats: { group: THREE.Group; baseX: number; baseZ: number; phase: number; yaw: number }[] = [];
 
   public readonly hoverCursor: THREE.Mesh;
@@ -140,7 +190,12 @@ export class TownMap {
     this.buildOceanAndBridges(waterMat);
     this.root.add(this.wheatGroup);
     this.root.add(this.structuresGroup);
-    this.addShorePlants();
+    for (const [key, tree] of Object.entries(assets.models)) {
+      if (!key.startsWith('tree_')) continue;
+      tree.traverse(part => {
+        if (part instanceof THREE.Mesh && part.material.alphaTest>0) leafLighting(part.material, uniforms);
+      });
+    }
 
     const curGeo = new THREE.RingGeometry(1.1, 1.35, 32);
     curGeo.rotateX(-Math.PI * 0.5);
@@ -204,49 +259,6 @@ export class TownMap {
     }
   }
 
-  // Cluster flowers around the shore and gardens, leaving the paths and beach open.
-  private addShorePlants(): void {
-    const patches = [
-      [-32, 28], [-28, 30], [-22, 32], [-20, 30], [-10, 27], [-6, 30],
-      [-4, 27], [1, 33], [5, 28], [9, 32], [16, 28], [21, 25], [29, 26],
-      [33, 24], [38, 21], [20, 16], [28, 11], [14, 6], [4, 12], [-11, 16],
-      [-15, 6], [-23, 5], [36, -5], [45, 1], [40, -6], [-47, 13], [-9, -24],
-    ];
-    const petals = ['#fff7dd', '#ffbf31', '#ff532b', '#fffdf6', '#ffa751'];
-    const geo = new THREE.IcosahedronGeometry(1, 0);
-    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial(), patches.length * 160);
-    const model = new THREE.Object3D();
-    const color = new THREE.Color();
-    let count = 0;
-    for (const [cx, cz] of patches) {
-      for (let i = 0; i < 80; i++) {
-        const angle = hash2(cx + i, cz) * Math.PI * 2;
-        const r = hash2(cz, i + cx) * 3.8;
-        const x = cx + Math.cos(angle) * r;
-        const z = cz + Math.sin(angle) * r * .62;
-        const y = sampleIslandHeight(x, z);
-        if (y < .4 || inHomeGarden(x, z)) continue;
-        const s = .09 + hash2(x, z) * .16;
-        model.position.set(x, y + s * .38, z);
-        model.scale.set(s, s, s * .85);
-        model.rotation.set(0, angle, r * .18);
-        model.updateMatrix();
-        mesh.setMatrixAt(count, model.matrix);
-        mesh.setColorAt(count++, color.set(i % 2 ? '#719328' : '#569038'));
-        if (i % 3) {
-          model.position.y += s * .95;
-          model.scale.set(s * .5, s * .36, s * .5);
-          model.updateMatrix();
-          mesh.setMatrixAt(count, model.matrix);
-          mesh.setColorAt(count++, color.set(petals[i % petals.length]));
-        }
-      }
-    }
-    mesh.count = count;
-    mesh.receiveShadow = true;
-    this.root.add(mesh);
-  }
-
   private rebuildIslandMesh(): void {
     if (this.terrainMesh) {
       this.root.remove(this.terrainMesh);
@@ -307,11 +319,13 @@ export class TownMap {
     geo.setAttribute('aSplat', new THREE.BufferAttribute(splat, 3));
     geo.computeVertexNormals();
 
-    const mat = createTerrainSplatMaterial(this.assets.textures);
+    const mat = createTerrainSplatMaterial(this.assets.textures, this.waterUniforms);
     this.terrainMesh = new THREE.Mesh(geo, mat);
     this.terrainMesh.receiveShadow = true;
     this.terrainMesh.castShadow = false;
-    this.root.add(this.terrainMesh);
+    this.meadow?.dispose();
+    this.meadow = createMeadow(geo, this.waterUniforms);
+    this.root.add(this.terrainMesh, this.meadow.group);
   }
 
   public getSurfaceHeight(x: number, z: number): number {
@@ -454,19 +468,12 @@ export class TownMap {
   }
 
   private buildGardenShrubs(): void {
+    this.batchGrove();
     if (this.shrubs) {
       this.root.remove(this.shrubs);
-      this.shrubs.geometry.dispose();
-      this.shrubs.material.dispose();
       this.shrubs.dispose();
+      this.shrubs = undefined;
     }
-    // Soft rounded garden bushes around houses, riverbanks, and paths (like video 0:03-0:04!)
-    const shrubGeo = new THREE.IcosahedronGeometry(0.55, 2);
-    shrubGeo.scale(1.18, 0.78, 1.12);
-    const shrubMat = new THREE.MeshStandardMaterial({
-      color: '#4e7342',
-      roughness: 0.88,
-    });
     const houseStructs = this.structures.filter(
       (s) =>
         s.kind.startsWith('cottage') ||
@@ -474,7 +481,23 @@ export class TownMap {
         s.kind === 'bakery' ||
         s.kind === 'town_hall'
     );
-    const inst = new THREE.InstancedMesh(shrubGeo, shrubMat, houseStructs.length * 4 + 30);
+    if (!houseStructs.length) return;
+    const crown = this.assets.models.tree_lush.getObjectsByProperty('isMesh',true)
+      .find(o => o instanceof THREE.Mesh && o.material.alphaTest>0);
+    if (!(crown instanceof THREE.Mesh)) throw new Error('Missing leafy crown');
+    if (!this.hedgeCrown) {
+      // Each folded leaf spray is four triangles. Keep whole sprays, spread
+      // across the crown, and reuse the smaller index buffer on layout edits.
+      const index = crown.geometry.getIndex();
+      const spray = 12;
+      const leaves: number[] = [];
+      for (let i=0; i<index.count; i+=3*spray) {
+        for (let j=0; j<spray; j++) leaves.push(index.getX(i+j));
+      }
+      this.hedgeCrown = crown.geometry.clone().setIndex(leaves);
+    }
+    const inst = new THREE.InstancedMesh(this.hedgeCrown, crown.material, houseStructs.length * 4);
+    inst.name = 'Hedges';
     inst.castShadow = true;
     inst.receiveShadow = true;
 
@@ -484,6 +507,7 @@ export class TownMap {
     const scl = new THREE.Vector3();
     let idx = 0;
 
+    const tint = new THREE.Color();
     for (const hs of houseStructs) {
       for (let k = 0; k < 4; k++) {
         const ang = hs.root.rotation.y + k * 1.57 + 0.55;
@@ -492,9 +516,12 @@ export class TownMap {
         const bz = hs.z + Math.sin(ang) * dist;
         const by = sampleIslandHeight(bx, bz);
         if (by < 0.25) continue;
-        pos.set(bx, by + 0.22, bz);
+        pos.set(bx, by - .39, bz);
         const s = 0.72 + ((k * 19 + Math.round(hash2(hs.x, hs.z) * 10)) % 5) * 0.12;
-        scl.set(s, s * 0.9, s);
+        scl.set(s*.41, .33*s, .37*s);
+        const facing = hash2(bx,bz)*Math.PI;
+        quat.set(0, Math.sin(facing), 0, Math.cos(facing));
+        inst.setColorAt(idx, tint.set(k%2 ? '#94cda7' : '#accd86'));
         m4.compose(pos, quat, scl);
         inst.setMatrixAt(idx++, m4);
       }
@@ -505,27 +532,83 @@ export class TownMap {
     this.root.add(inst);
   }
 
+  // A root still owns placement, collision and visibility. Each batch shares
+  // one prototype and culls its copies separately in the camera and sun passes.
+  private batchGrove() {
+    for (const {mesh} of this.grove) {
+      mesh.removeFromParent();
+      mesh.dispose();
+    }
+    this.grove = [];
+    const parts = new Map<THREE.BufferGeometry, {
+      part: THREE.Mesh; material: THREE.Material; roots: THREE.Group[]; poses: THREE.Matrix4[];
+    }>();
+    for (const {kind,root} of this.structures) {
+      if (!['sakura','lush','pine','cypress','lamp'].includes(kind)) continue;
+      root.updateMatrixWorld(true);
+      root.traverse(part => {
+        if (!(part instanceof THREE.Mesh) || Array.isArray(part.material)) return;
+        let copies = parts.get(part.geometry);
+        if (!copies) {
+          copies = {part,material:part.material,roots:[],poses:[]};
+          parts.set(part.geometry,copies);
+        }
+        part.visible = false;
+        copies.roots.push(root);
+        copies.poses.push(part.matrixWorld);
+      });
+    }
+    for (const [geometry,{part,material,roots,poses}] of parts) {
+      const mesh = new THREE.BatchedMesh(roots.length,geometry.attributes.position.count,
+        geometry.index?.count ?? 0,material);
+      mesh.name = part.name;
+      mesh.castShadow = part.castShadow;
+      mesh.receiveShadow = part.receiveShadow;
+      mesh.sortObjects = false;
+      const prototype = mesh.addGeometry(geometry);
+      for (const pose of poses) mesh.setMatrixAt(mesh.addInstance(prototype),pose);
+      this.grove.push({mesh,roots});
+      this.root.add(mesh);
+    }
+  }
+
   private rebuildWheatFields(): void {
     for (const child of this.wheatGroup.children) {
       if (child instanceof THREE.InstancedMesh) {
         child.geometry.dispose();
         child.material.dispose();
+        child.customDepthMaterial?.dispose();
         child.dispose();
       }
     }
     this.wheatGroup.clear();
-    const stalksPerPatch = 720;
+    const stalksPerPatch = 1060;
     const totalStalks = this.wheatPatches.length * stalksPerPatch;
     if (totalStalks === 0) return;
 
-    // Organic tapered golden wheat stalks scattered naturally (no geometric spiral rings!)
-    const stalkGeo = new THREE.CylinderGeometry(.028, .052, .70, 5);
-    stalkGeo.translate(0, 0.35, 0);
     const stalkMat = new THREE.MeshStandardMaterial({
-      color: '#ffbf47',
-      roughness: 0.80,
+      side: THREE.DoubleSide, vertexColors: true, roughness: .84,
     });
-    const inst = new THREE.InstancedMesh(stalkGeo, stalkMat, totalStalks);
+    const inst = new THREE.InstancedMesh(wheatStalk(), stalkMat, totalStalks);
+    inst.name = 'RipeningWheat';
+    if (!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      // Use the same gust for the stalk and its shadow. The instance's root
+      // stays fixed while the tip deflects quadratically with height.
+      const depth = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide});
+      inst.customDepthMaterial = depth;
+      stalkMat.onBeforeCompile = depth.onBeforeCompile = shader => {
+        shader.uniforms.uWheatTime = this.waterUniforms.uTime;
+        shader.uniforms.uWheatBreeze = this.waterUniforms.uBreeze;
+        shader.vertexShader = 'uniform float uWheatTime,uWheatBreeze;\n' + shader.vertexShader.replace(
+          '#include <begin_vertex>', `#include <begin_vertex>
+          vec2 root = instanceMatrix[3].xz;
+          float sweep = sin(root.x*.86 + root.y*.43 - uWheatTime*1.83);
+          float ripple = sin(root.y*2.7 - uWheatTime*2.48);
+          float flex = position.y*position.y * min(.19, uWheatBreeze*.027);
+          vec2 push = vec2(.6+sweep, .25*ripple) * flex;
+          transformed.xz += vec2(dot(push,instanceMatrix[0].xz),dot(push,instanceMatrix[2].xz));`);
+      };
+    }
     inst.castShadow = true;
     inst.receiveShadow = true;
 
@@ -534,6 +617,9 @@ export class TownMap {
     const quat = new THREE.Quaternion();
     const scl = new THREE.Vector3();
     const eul = new THREE.Euler();
+    const spring = new THREE.Color('#b8dc83');
+    const harvest = new THREE.Color('#fff5d5');
+    const tint = new THREE.Color();
 
     let idx = 0;
     for (let p = 0; p < this.wheatPatches.length; p++) {
@@ -551,15 +637,14 @@ export class TownMap {
         if (Math.hypot(wx - -23.0, wz - 24.5) < 3.1) continue;
 
         pos.set(wx, wy - 0.04, wz);
-        eul.set(
-          Math.sin(wx * 0.45) * 0.14,
-          a,
-          Math.cos(wz * 0.45) * 0.14
-        );
+        const variation=hash2(wz*2.48,wx*.843);
+        eul.set(.21*(variation-.5), hash2(wx,wz)*Math.PI*2, .19*(u2-.5)-.06);
         quat.setFromEuler(eul);
-        const s = 0.78 + (i % 5) * 0.12;
-        scl.set(s * 1.45, s * 1.18, s * 1.45);
+        const s = .68 + .37*variation + .09*Math.sin(wx*1.25+wz*.51);
+        scl.set(.81+u2*.42,s,.81+u2*.42);
         m4.compose(pos, quat, scl);
+        const maturity = .58 + .23*Math.sin(wx*.85+wz*.53) + .36*(variation-.5);
+        inst.setColorAt(idx,tint.lerpColors(spring,harvest,maturity));
         inst.setMatrixAt(idx++, m4);
       }
     }
@@ -750,7 +835,8 @@ export class TownMap {
       };
       const tModel = this.assets.models[treeKeyMap[kind] ?? 'tree_lush'].clone(true);
       const sc = 0.85 + hash2(wx, wz) * 0.64;
-      tModel.scale.setScalar(sc);
+      const spread = .89 + hash2(wz-2, wx)*.23;
+      tModel.scale.set(sc*spread, sc, sc*(2-spread));
       group.add(tModel);
     }
 
@@ -807,10 +893,14 @@ export class TownMap {
     this.onLightsChanged?.(lights);
   }
 
-  public update(dt: number, elapsed: number): void {
+  public update(dt: number, elapsed: number, wind = 3, eye?: THREE.Vector3): void {
+    if (eye) this.meadow?.update(eye);
+    for (const {mesh,roots} of this.grove) {
+      for (let i=0;i<roots.length;i++) mesh.setVisibleAt(i,roots[i].visible);
+    }
     for (const s of this.structures) {
       if (!this.millStopped && s.windmillSails && s.sailSpeed) {
-        s.windmillSails.rotation.z -= dt * s.sailSpeed * 0.47;
+        s.windmillSails.rotation.z -= dt * s.sailSpeed * 0.47 * Math.min(2.5, wind / 3);
       }
 
       if (s.roofMesh) {

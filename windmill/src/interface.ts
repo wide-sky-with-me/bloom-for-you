@@ -1,3 +1,5 @@
+import { skies, skyNames, type Climate, type LocalWeather } from './world/weather';
+import { weatherSync } from './world/weatherSync';
 import { setIcon } from './icons';
 import { AtmosphereDirector, PRESET_CONFIGS, type WeatherPreset } from './world/lighting';
 
@@ -29,45 +31,98 @@ export function lightingControls(atmosphere: AtmosphereDirector, params: URLSear
   const auto = byId<HTMLInputElement>('btn-auto-cycle');
   const lights = document.querySelectorAll<HTMLButtonElement>('[data-light]');
   const weather = byId('weather');
-  const modes = ['clear', 'mist', 'snow'] as const;
-  const names = { clear: '晴空', mist: '薄雾', snow: '飘雪' };
-  function sync(preset: WeatherPreset) {
-    const climate = atmosphere.weather;
+  const local = byId('local-weather');
+  const status = byId('weather-status');
+  const stars = byId<HTMLDialogElement>('star-night');
+  let reading: LocalWeather | undefined;
+  let followSun = true;
+  let manual: Climate = 'clear';
+  const icons = { clear:'sun', cloudy:'cloud', mist:'mist', snow:'snow', rain:'rain', storm:'storm' } as const;
+  function sync(preset:WeatherPreset) {
+    const climate = reading?.kind ?? manual;
+    atmosphere.setWeather(climate, reading);
     const light = preset === 'mist' || preset === 'snow' ? 'sunny' : preset;
     for (const button of lights) button.setAttribute('aria-pressed', String(button.dataset.light === light));
     weather.dataset.weather = climate;
-    weather.querySelector('span')!.textContent = names[climate];
-    weather.setAttribute('aria-label', '天气为' + names[climate] + '，点击切换');
-    setIcon(weather.querySelector('i')!, climate === 'clear' ? 'cloud' : climate);
-    const separateWeather = climate !== 'clear' && climate !== preset;
-    updateQuery({ preset, weather: separateWeather ? climate : null });
+    weather.dataset.local = String(!!reading);
+    const title = skyNames[climate]+(reading ? ' '+Math.round(reading.temperature)+'°' : '');
+    weather.querySelector('span')!.textContent = title;
+    weather.setAttribute('aria-label', (reading ? '当地天气' : '天气') + title + '，点击切换手动天气');
+    setIcon(weather.querySelector('i')!, icons[climate]);
+    updateQuery({preset, weather: !reading && climate !== 'clear' && climate !== preset ? climate : null});
   }
-  function apply(light: WeatherPreset, climate: typeof modes[number], snap = false) {
-    auto.checked = atmosphere.autoCycle = false;
-    const preset = light === 'sunny' && climate !== 'clear' ? climate : light;
-    atmosphere.setPreset(preset, undefined, snap);
-    atmosphere.weather = climate;
-    sync(preset);
+  function apply(light:WeatherPreset, snap=false) {
+    const climate = reading?.kind ?? manual;
+    const preset = light==='sunny' && !reading && (climate==='mist'||climate==='snow') ? climate : light;
+    atmosphere.setPreset(preset, sync, snap);
   }
   const initial = params.get('preset');
   const preset = Object.keys(PRESET_CONFIGS).find(key => key === initial) as WeatherPreset | undefined;
-  const activeWeather = modes.find(mode => mode === params.get('weather'));
-  const initialWeather = preset === 'mist' || preset === 'snow' ? preset : activeWeather ?? 'clear';
-  apply(preset ?? 'sunny', initialWeather, true);
+  manual = preset === 'mist' || preset === 'snow' ? preset : skies.find(mode=>mode===params.get('weather')) ?? 'clear';
+  apply(preset ?? 'sunny',true);
+
+  const localSync = weatherSync(result=>{
+    const pending=result.state==='loading';
+    const on=result.state==='live';
+    local.setAttribute('aria-pressed',String(on||pending));
+    local.querySelector('span')!.textContent = pending ? '取消同步' : on ? '停止同步' : result.state==='error' ? '重试定位' : '当地天气';
+    if (pending) {
+      status.textContent='正在获取当地天气…';
+      return;
+    }
+    if (result.state==='live') {
+      reading=result.reading;
+      const time = new Date(reading.time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+      status.textContent = time+' · '+skyNames[reading.kind]+' '+reading.temperature+' °C · 风速 '+reading.speed.toFixed(1)+' m/s';
+      if (followSun && !auto.checked && !stars.open && !atmosphere.watchingSunset) {
+        apply(reading.day ? 'sunny' : 'night');
+      } else sync(atmosphere.currentPreset);
+    } else {
+      status.textContent=result.state==='error' ? result.message+' 现为手动天气。' : '';
+      if (result.state==='error' && byId('options').hidden) notify(status.textContent);
+      reading=undefined;
+      sync(atmosphere.currentPreset);
+    }
+  });
+  local.onclick=()=>{
+    if (localSync.active) return localSync.stop();
+    followSun=true;
+    void localSync.start();
+  };
+  function refresh() {
+    if (!document.hidden && localSync.active) void localSync.refresh();
+  }
+  window.setInterval(refresh,30000);
+  document.addEventListener('visibilitychange',refresh);
   auto.onchange = () => {
+    followSun=false;
     atmosphere.autoCycle = auto.checked;
     notify(auto.checked ? '已开启昼夜流转' : '已固定当前光照');
   };
+  function fixed(light:WeatherPreset, snap=false) {
+    auto.checked = atmosphere.autoCycle = false;
+    followSun=false;
+    apply(light,snap);
+  }
   for (const button of lights) {
-    button.onclick = () => apply(button.dataset.light as WeatherPreset, atmosphere.weather);
+    button.onclick = () => fixed(button.dataset.light as WeatherPreset);
   }
   weather.onclick = () => {
-    const next = modes[(modes.indexOf(atmosphere.weather) + 1) % modes.length];
+    manual = skies[(skies.indexOf(atmosphere.weather) + 1) % skies.length];
+    if (localSync.active) localSync.stop();
+    status.textContent='';
     const preset = atmosphere.currentPreset;
-    apply(preset === 'mist' || preset === 'snow' ? 'sunny' : preset, next);
-    notify(names[next]);
+    fixed(preset === 'mist' || preset === 'snow' ? 'sunny' : preset);
+    if (byId('options').hidden) notify(skyNames[manual]);
+    else status.textContent='手动天气 · '+skyNames[manual];
   };
-  return { sync, sunset: () => apply('sunset', 'clear') };
+  return { sync, sunset() {
+    if (!reading) manual='clear';
+    fixed('sunset');
+  }, birthday(time:'day'|'night', snap=false) {
+    if (!reading) manual='clear';
+    fixed(time==='day' ? 'sunny' : 'night',snap);
+  }};
 }
 
 export function screenControls(canvas: HTMLCanvasElement, render: () => void, toggleHud: () => void) {

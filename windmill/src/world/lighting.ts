@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { WaterUniforms } from '../shaders/hd2dShaders';
 
+import { skyFor, type Climate, type LocalWeather, type GardenWeather } from './weather';
+import { createPrecipitation } from './precipitation';
+
 export type WeatherPreset = 'mist' | 'sunny' | 'sunset' | 'night' | 'snow';
 
 interface PresetConfig {
@@ -145,7 +148,7 @@ export const PRESET_CONFIGS: Record<WeatherPreset, PresetConfig> = {
   },
 };
 
-const CYCLE_ORDER: WeatherPreset[] = ['mist', 'sunny', 'sunset', 'night', 'snow'];
+const CYCLE_ORDER: WeatherPreset[] = ['sunny', 'sunset', 'night'];
 
 function makeRadialMistTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -177,9 +180,21 @@ function makeSoftCircleTexture(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(c);
 }
 
-export class AtmosphereDirector {
+export class AtmosphereDirector implements GardenWeather {
   public currentPreset: WeatherPreset = 'mist';
-  public weather: 'clear' | 'mist' | 'snow' = 'mist';
+  public weather: Climate = 'mist';
+  private readonly fair = skyFor('clear');
+  private conditions = skyFor('mist');
+  private readonly precipitation: ReturnType<typeof createPrecipitation>;
+  private readonly cloudLight = new THREE.Color();
+  public wind = 3;
+  public wetness = 0;
+  public shelter = false;
+
+  public setWeather(kind: Climate, reading?:LocalWeather) {
+    this.weather = kind;
+    this.conditions = skyFor(kind, reading);
+  }
   public autoCycle = false;
   private cycleTimer = 0;
 
@@ -198,7 +213,7 @@ export class AtmosphereDirector {
   private mistSprites: { sprite: THREE.Sprite; baseX: number; baseZ: number; speed: number; scale: number }[] = [];
   private mistMat: THREE.SpriteMaterial;
 
-  // Soft Atmospheric Particles (Sakura petals / Fireflies / Snowflakes)
+  // Soft Atmospheric Particles (Sakura petals / Fireflies)
   private particlePoints: THREE.Points;
   private particleGeo: THREE.BufferGeometry;
   private particleMat: THREE.PointsMaterial;
@@ -229,6 +244,7 @@ export class AtmosphereDirector {
 
   constructor(private scene: THREE.Scene, emissiveMats: THREE.MeshStandardMaterial[]) {
     this.emissiveMats = emissiveMats;
+    this.precipitation = createPrecipitation(scene);
     const init = PRESET_CONFIGS.mist;
 
     this.fog = new THREE.FogExp2(init.fogHex, init.fogDensity);
@@ -357,7 +373,7 @@ export class AtmosphereDirector {
     snap = false
   ): void {
     this.currentPreset = preset;
-    this.weather = preset === 'mist' || preset === 'snow' ? preset : 'clear';
+
     this.cycleTimer = 0;
     if (snap) {
       const cfg = PRESET_CONFIGS[preset];
@@ -397,30 +413,50 @@ export class AtmosphereDirector {
     dt: number,
     elapsed: number,
     waterUniforms: WaterUniforms,
-    onAutoPresetChange?: (p: WeatherPreset) => void
+    onAutoPresetChange: (p: WeatherPreset) => void,
+    indoor: boolean, wishing: boolean, reduced: boolean
   ): void {
     if (this.autoCycle) {
       this.cycleTimer += dt;
       if (this.cycleTimer > 18.0) {
         this.cycleTimer = 0;
-        const idx = (CYCLE_ORDER.indexOf(this.currentPreset) + 1) % CYCLE_ORDER.length;
+        const idx = (Math.max(0,CYCLE_ORDER.indexOf(this.currentPreset)) + 1) % CYCLE_ORDER.length;
         this.setPreset(CYCLE_ORDER[idx], onAutoPresetChange);
       }
     }
 
     const cfg = PRESET_CONFIGS[this.currentPreset];
-    const weather = this.weather === 'clear' ? PRESET_CONFIGS.sunny : PRESET_CONFIGS[this.weather];
-    const particles = this.weather === 'snow' ? 'snow' : cfg.particleMode;
+    const clear = wishing || (this.watchingSunset && this.currentPreset==='sunset');
+    const sky = clear ? this.fair : this.conditions;
+    const precipitation = sky.rain + sky.snow;
+    this.shelter = precipitation>0;
+    const particles = cfg.particleMode;
     const k = Math.min(1.0, dt * 2.8);
-
-    this.curSky.lerp(new THREE.Color(cfg.skyHex), k);
-    this.curFog.lerp(new THREE.Color(cfg.fogHex), k);
+    const cloud = THREE.MathUtils.lerp(waterUniforms.uOvercast.value,sky.overcast,k);
+    waterUniforms.uOvercast.value=cloud;
+    this.wind=THREE.MathUtils.lerp(this.wind,sky.wind,k);
+    this.wetness=THREE.MathUtils.lerp(this.wetness,sky.rain,k);
+    waterUniforms.uRain.value=this.wetness;
+    const thunder = Math.sin(elapsed*.52)+.31*Math.cos(elapsed*.86);
+    waterUniforms.uLightning.value = !reduced && !clear && this.weather==='storm'
+      ? .43*THREE.MathUtils.smoothstep(thunder,1.16,1.30) : 0;
+    waterUniforms.uBreeze.value=this.wind;
+    const drift = waterUniforms.uDrift.value;
+    if (!reduced) {
+      drift.x += dt*sky.windX*.003;
+      drift.y += dt*sky.windZ*.003;
+    }
+    this.precipitation(dt,this.curNightTint,sky.windX,sky.windZ,indoor ? 0 : sky.rain,indoor ? 0 : sky.snow,reduced);
+    this.cloudLight.set(cfg.nightTint>.5 ? '#273047' : '#8399b0');
+    this.cloudLight.multiplyScalar(1-this.wetness*.45);
+    this.curSky.lerp(new THREE.Color(cfg.skyHex).lerp(this.cloudLight,cloud*.85), k);
+    this.curFog.lerp(new THREE.Color(cfg.fogHex).lerp(this.cloudLight,cloud*.91), k);
     this.fog.color.copy(this.curFog);
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, Math.max(cfg.fogDensity, weather.fogDensity), k);
+    this.fog.density = THREE.MathUtils.lerp(this.fog.density, Math.max(cfg.fogDensity, sky.fog), k);
 
     this.curSun.lerp(new THREE.Color(cfg.sunHex), k);
     this.sunLight.color.copy(this.curSun);
-    this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, cfg.sunIntensity, k);
+    this.sunLight.intensity = THREE.MathUtils.lerp(this.sunLight.intensity, cfg.sunIntensity*(1-.91*cloud), k);
     const sun = new THREE.Vector3(...cfg.sunPos);
     if (this.watchingSunset && this.currentPreset === 'sunset') {
       this.sunsetTime += dt;
@@ -429,19 +465,19 @@ export class AtmosphereDirector {
     this.curSunPos.lerp(sun, k);
     this.sunLight.position.copy(this.curSunPos).add(this.sunLight.target.position);
 
-    this.curHemiSky.lerp(new THREE.Color(cfg.hemiSkyHex), k);
-    this.curHemiGround.lerp(new THREE.Color(cfg.hemiGroundHex), k);
+    this.curHemiSky.lerp(new THREE.Color(cfg.hemiSkyHex).lerp(this.cloudLight,this.wetness*.38), k);
+    this.curHemiGround.lerp(new THREE.Color(cfg.hemiGroundHex).lerp(this.cloudLight,this.wetness*.74), k);
     this.hemiLight.color.copy(this.curHemiSky);
     this.hemiLight.groundColor.copy(this.curHemiGround);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, cfg.hemiIntensity, k);
-    this.fillLight.intensity = THREE.MathUtils.lerp(this.fillLight.intensity, cfg.fillIntensity, k);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, cfg.hemiIntensity*(1+.1*cloud-.28*this.wetness), k);
+    this.fillLight.intensity = THREE.MathUtils.lerp(this.fillLight.intensity, cfg.fillIntensity*(1-.35*this.wetness), k);
 
-    this.curLampIntensity = THREE.MathUtils.lerp(this.curLampIntensity, cfg.lampIntensity, k);
-    this.curEmissiveScale = THREE.MathUtils.lerp(this.curEmissiveScale, cfg.emissiveScale, k);
+    this.curLampIntensity = THREE.MathUtils.lerp(this.curLampIntensity, Math.max(cfg.lampIntensity,cloud*1.24), k);
+    this.curEmissiveScale = THREE.MathUtils.lerp(this.curEmissiveScale, Math.max(cfg.emissiveScale,cloud*.97), k);
     this.curBloom = THREE.MathUtils.lerp(this.curBloom, cfg.bloomStrength, k);
     this.curWarmth = THREE.MathUtils.lerp(this.curWarmth, cfg.warmth, k);
     this.curNightTint = THREE.MathUtils.lerp(this.curNightTint, cfg.nightTint, k);
-    this.curMistOpacity = THREE.MathUtils.lerp(this.curMistOpacity, weather.mistOpacity, k);
+    this.curMistOpacity = THREE.MathUtils.lerp(this.curMistOpacity, Math.max(cfg.mistOpacity,sky.fog*19), k);
 
     this.mistMat.opacity = this.curMistOpacity;
     this.mistMat.color.copy(this.curFog).lerp(new THREE.Color('#ffffff'), 0.45);
@@ -459,9 +495,9 @@ export class AtmosphereDirector {
     }
 
     // Sync Ocean & Curving River Uniforms
-    this.curShallow.lerp(new THREE.Color(cfg.shallowWaterHex), k);
-    this.curDeep.lerp(new THREE.Color(cfg.deepWaterHex), k);
-    this.curCloud.lerp(new THREE.Color(cfg.cloudWaterHex), k);
+    this.curShallow.lerp(new THREE.Color(cfg.shallowWaterHex).lerp(this.cloudLight,.42*cloud), k);
+    this.curDeep.lerp(new THREE.Color(cfg.deepWaterHex).lerp(this.cloudLight,.81*this.wetness), k);
+    this.curCloud.lerp(new THREE.Color(cfg.cloudWaterHex).lerp(this.cloudLight,this.wetness*.74), k);
     this.curGlint.lerp(new THREE.Color(cfg.glintHex), k);
 
     waterUniforms.uTime.value = elapsed;
@@ -476,48 +512,37 @@ export class AtmosphereDirector {
     waterUniforms.uFogDensity.value = this.fog.density;
 
     // Update Atmospheric Particles
+    this.particlePoints.visible = !indoor && !precipitation;
     const pAttr = this.particleGeo.getAttribute('position') as THREE.BufferAttribute;
     const arr = pAttr.array as Float32Array;
-    if (particles === 'snow') {
-      this.particleMat.color.set('#ffffff');
-      this.particleMat.size = 0.28;
-      this.particleMat.opacity = 0.82;
-      for (let i = 0; i < this.particleCount; i++) {
-        arr[i * 3] += Math.sin(elapsed * 0.9 + i) * 0.45 * dt + 0.3 * dt;
-        arr[i * 3 + 1] -= (1.6 + (i % 5) * 0.22) * dt;
-        arr[i * 3 + 2] += Math.cos(elapsed * 0.8 + i) * 0.35 * dt;
-        if (arr[i * 3 + 1] < 0.2) {
-          arr[i * 3] = (Math.random() - 0.5) * 130;
-          arr[i * 3 + 1] = 18.0;
-          arr[i * 3 + 2] = (Math.random() - 0.5) * 95;
+    if (this.particlePoints.visible) {
+      if (particles === 'fireflies') {
+        this.particleMat.color.set('#e2ff99');
+        this.particleMat.size = 0.30;
+        this.particleMat.opacity = 0.78;
+        for (let i = 0; i < this.particleCount; i++) {
+          arr[i * 3] += Math.sin(elapsed * 1.1 + i * 1.7) * 0.5 * dt;
+          arr[i * 3 + 1] = 1.1 + (i % 10) * 0.42 + Math.sin(elapsed * 1.8 + i) * 0.28;
+          arr[i * 3 + 2] += Math.cos(elapsed * 1.0 + i * 1.3) * 0.5 * dt;
+        }
+      } else {
+        // Soft floating sakura petals & sunlit pollen
+        this.particleMat.color.set('#ffd9e4');
+        this.particleMat.size = 0.12;
+        this.particleMat.opacity = 0.55;
+        for (let i = 0; i < this.particleCount; i++) {
+          arr[i * 3] += (0.55 + Math.sin(elapsed + i) * 0.25) * dt;
+          arr[i * 3 + 1] -= 0.42 * dt;
+          arr[i * 3 + 2] += Math.cos(elapsed * 0.7 + i) * 0.35 * dt;
+          if (arr[i * 3 + 1] < 0.3 || arr[i * 3] > 68) {
+            arr[i * 3] = (Math.random() - 0.5) * 120;
+            arr[i * 3 + 1] = 14.0 + Math.random() * 5.0;
+            arr[i * 3 + 2] = (Math.random() - 0.5) * 90;
+          }
         }
       }
-    } else if (particles === 'fireflies') {
-      this.particleMat.color.set('#e2ff99');
-      this.particleMat.size = 0.30;
-      this.particleMat.opacity = 0.78;
-      for (let i = 0; i < this.particleCount; i++) {
-        arr[i * 3] += Math.sin(elapsed * 1.1 + i * 1.7) * 0.5 * dt;
-        arr[i * 3 + 1] = 1.1 + (i % 10) * 0.42 + Math.sin(elapsed * 1.8 + i) * 0.28;
-        arr[i * 3 + 2] += Math.cos(elapsed * 1.0 + i * 1.3) * 0.5 * dt;
-      }
-    } else {
-      // Soft floating sakura petals & sunlit pollen
-      this.particleMat.color.set('#ffd9e4');
-      this.particleMat.size = 0.12;
-      this.particleMat.opacity = 0.55;
-      for (let i = 0; i < this.particleCount; i++) {
-        arr[i * 3] += (0.55 + Math.sin(elapsed + i) * 0.25) * dt;
-        arr[i * 3 + 1] -= 0.42 * dt;
-        arr[i * 3 + 2] += Math.cos(elapsed * 0.7 + i) * 0.35 * dt;
-        if (arr[i * 3 + 1] < 0.3 || arr[i * 3] > 68) {
-          arr[i * 3] = (Math.random() - 0.5) * 120;
-          arr[i * 3 + 1] = 14.0 + Math.random() * 5.0;
-          arr[i * 3 + 2] = (Math.random() - 0.5) * 90;
-        }
-      }
+      pAttr.needsUpdate = true;
     }
-    pAttr.needsUpdate = true;
 
     // Fountain Spray
     const fAttr = this.fountainGeo.getAttribute('position') as THREE.BufferAttribute;

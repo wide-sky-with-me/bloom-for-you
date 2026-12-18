@@ -10,14 +10,21 @@ import { SoftLensShader } from './shaders/hd2dShaders';
 import { VillagerAgent, VillagerSimulation } from './sim/villagers';
 import { loadAssetBundle } from './world/assets';
 import { AtmosphereDirector } from './world/lighting';
+import { shadowRefresh } from './world/shadows';
 import { BuildTool, TownMap } from './world/townMap';
 
 import { createNavigation } from './navigation';
 import { createStroll } from './stroll';
+import { RoomPair } from './sim/room';
+import type { CompanionMode, Resident } from './sim/walk';
 import { worldStore } from './world/save';
 import { chapters, cottage, fieldOfView, outings, type Outing } from './tour';
 import { createHome } from './world/ourHome';
+import { createVisitors } from './world/visitors';
 import { createGarden } from './world/garden';
+import { birthdayAt } from './birthday/rules';
+import { createParty } from './birthday/party';
+import { birthdayNight } from './birthday/night';
 import { setIcon } from './icons';
 import { byId, lightingControls, noteControls, notify, screenControls, updateQuery } from './interface';
 
@@ -44,15 +51,18 @@ async function bootstrap() {
   const townMap = new TownMap(assets, lights => atmosphere.setLampLights(lights), store.state.layout);
   scene.add(townMap.root);
   const home = createHome(assets);
+  const refreshShadows = shadowRefresh(atmosphere.sunLight, home.actors);
   const garden = createGarden(assets);
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   scene.add(home.root, garden.group);
   atmosphere.setFountainCenter(townMap.getFountainWorldPos());
   const bubbleLayer = byId('bubble-layer');
-  const sim = new VillagerSimulation(townMap, bubbleLayer, renderPerson);
+  const sim = new VillagerSimulation(townMap, bubbleLayer, renderPerson, assets.models.villagers);
   scene.add(sim.root);
 
   const composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
+  const worldPass = new RenderPass(scene, camera);
+  composer.addPass(worldPass);
   const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), .22, .65, .82);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
@@ -73,6 +83,31 @@ async function bootstrap() {
   window.addEventListener('resize', resize);
 
   const lighting = lightingControls(atmosphere, params);
+  const preview = params.get('birthday');
+  let birthday = birthdayAt(new Date(), preview);
+  const celebrating = () => !!birthday;
+  const night = birthdayNight(townMap.waterUniforms);
+  let party: Awaited<ReturnType<typeof createParty>> | undefined;
+  let loadingParty = false;
+  async function decorate() {
+    townMap.waterUniforms.uBirthday.value = birthday ? 1 : 0;
+    if (party) party.group.visible = !!birthday;
+    if (!birthday || party || loadingParty) return;
+    loadingParty = true;
+    try {
+      party = await createParty();
+      party.group.visible = !!birthday;
+      scene.add(party.group);
+    } catch (error) {
+      console.warn('Birthday models unavailable',error);
+      notify('生日摆件加载失败，仍可许愿看星空。刷新可重试。');
+    } finally {
+      loadingParty = false;
+    }
+  }
+  if (birthday) byId('phase').textContent = '正在给小绿布置生日会…';
+  await decorate();
+  if (birthday) lighting.birthday(birthday, true);
   const xray = byId<HTMLInputElement>('btn-xray-roof');
   xray.checked = townMap.xrayAllRoofs = params.get('xray') === '1';
   if (xray.checked) for (const item of townMap.structures) item.currentDissolve = 1;
@@ -98,11 +133,62 @@ async function bootstrap() {
       changeBuild(false);
     }
     updateQuery({ cam: id, select: null });
+  }, celebrating);
+  const visitors = createVisitors(scene,assets.models.wisteria,home.actors,byId('encounter'),notify,()=>{
+    if (outing) home.gesture('dance');
   });
   const moment = byId('moment');
+  const duo = byId('duo');
+  const modeSelect = byId<HTMLSelectElement>('partner-mode');
+  const actors = [byId('play-ran'), byId('play-lv')];
+  let indoor: RoomPair | undefined;
+  let controlled: Resident = 0;
+  let outingMode: CompanionMode | undefined;
+  function showControl(index: Resident, mode: CompanionMode) {
+    controlled = index;
+    duo.hidden = false;
+    actors.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === index)));
+    byId('partner-name').textContent = index ? '小冉' : '小绿';
+    modeSelect.value = mode;
+  }
+  function selectActor(index: Resident) {
+    nav.release();
+    if (indoor) {
+      if (outing?.id === 'tea') nav.goTo('home');
+      indoor.control(index);
+      showControl(index, indoor.mode);
+    } else stroll.control(index);
+  }
+  actors[0].onclick = () => selectActor(0);
+  actors[1].onclick = () => selectActor(1);
+  modeSelect.onchange = () => {
+    const mode = modeSelect.value;
+    if (mode !== 'free' && mode !== 'follow' && mode !== 'wait') return;
+    modeSelect.blur();
+    if (indoor) {
+      if (outing?.id === 'tea') nav.goTo('home');
+      indoor.setMode(mode);
+    } else stroll.setMode(mode);
+  };
+  const wish = byId('make-wish');
+  function partyControls() {
+    const here = !!birthday && outing?.id === 'garden';
+    byId('party').hidden = !birthday || here;
+    wish.hidden = !here;
+    if (here) byId('location').textContent = '小绿的生日会';
+  }
+  wish.onclick = () => {
+    if (!birthday) return;
+    closePanel();
+    nav.release();
+    party?.cheer();
+    home.gesture('idle');
+    lighting.birthday('night');
+    night.open(camera);
+  };
   function visit(place?: Outing) {
     if (place === undefined && outing === undefined && !stroll.active) return;
-    stroll.leave(!!place);
+    stroll.leave(!!place && !(birthday && outing === null));
     const inside = !!place?.indoor;
     if (inside !== !!outing?.indoor) {
       garden.setIndoor(inside);
@@ -113,27 +199,47 @@ async function bootstrap() {
       }
     }
     outing = place;
-    home.visit(place);
+    ui.classList.toggle('indoors', inside);
+    duo.hidden = !inside;
+    if (inside) {
+      if (!indoor || place?.id === 'tea') nav.release();
+      indoor ??= new RoomPair();
+      indoor.active = controlled;
+      if (place?.id === 'tea') {
+        if (!indoor.atTable && !indoor.serve()) notify('茶桌旁有点挤，换个位置再试试');
+      } else if (indoor.serving) indoor.control(controlled);
+      showControl(controlled, indoor.mode);
+    } else indoor = undefined;
+    home.visit(place, !!birthday, indoor);
     atmosphere.focusShadows(place?.center);
     byId('life').hidden = !place;
     byId('pier-sunset').hidden = place?.id !== 'pier';
     byId('return').hidden = !!place;
     byId('letter').hidden = !place;
     byId('location').textContent = place?.label ?? '环岛漫游';
+    partyControls();
     ui.classList.toggle('together', !!place);
     bubbleLayer.classList.toggle('together', !!place);
     for (const btn of document.querySelectorAll<HTMLButtonElement>('#outings [data-place]')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.place === (place?.indoor ? 'home' : place?.id)));
     }
-    const dance = place?.id === 'picnic';
+    const dance = place?.id === 'picnic' || (!!birthday && place?.id === 'garden');
     setIcon(moment.querySelector('i')!, place?.indoor ? 'tea' : dance ? 'music' : 'wave');
     moment.querySelector('span')!.textContent = place?.indoor
       ? (place.id === 'tea' ? '再喝一杯' : '一起喝茶') : dance ? '跳支舞' : '挥挥手';
   }
   moment.onclick = () => {
     if (!outing) return;
+    if (birthday && outing.id === 'garden') {
+      party?.cheer();
+      home.gesture('dance');
+      return notify('小绿，生日快乐！大家都来陪你跳舞啦。');
+    }
     const id = outing.id;
-    if (outing.indoor) nav.goTo('tea');
+    if (indoor && id === 'home') {
+      nav.release();
+      if (!indoor.serve()) return notify('茶桌旁有点挤，换个位置再试试');
+    } else if (outing.indoor) nav.goTo('tea');
     else home.gesture(outing.id === 'picnic' ? 'dance' : 'wave');
     notify({
       home: '小冉　第一口给小绿。',
@@ -144,13 +250,17 @@ async function bootstrap() {
     }[id]);
   };
   const openBook = noteControls(() => { nav.release(); closePanel(); });
-  const stroll = createStroll({ home, garden, nav, town: townMap, atmosphere, camera, store, openBook, sunset: lighting.sunset });
+  const stroll = createStroll({
+    home, garden, nav, town: townMap, atmosphere, camera, store, openBook, sunset: lighting.sunset,
+    celebrating: () => !!party?.group.visible,
+    onControl(index, mode) { outingMode = mode; showControl(index, mode); }
+  });
   function startWalk() {
     const from = outing;
     setPanel(null);
     visit();
     changeBuild(false);
-    stroll.enter(from ?? undefined);
+    stroll.enter(from ?? undefined, controlled, outingMode);
   }
   byId('walk').onclick = byId('walk-from-map').onclick = () => startWalk();
   byId('pier-sunset').onclick = () => {
@@ -341,13 +451,38 @@ async function bootstrap() {
       if (result.ok) stroll.layoutChanged();
       return;
     }
+    if (birthday && party && !outing?.indoor && ray.intersectObject(party.cake).length) {
+      if (outing?.id === 'garden') return wish.click();
+      return nav.goTo('garden');
+    }
+    if (birthday && party && outing?.id === 'garden') {
+      const greeting = party.greet(ray);
+      if (greeting) {
+        home.gesture('dance');
+        return notify(greeting);
+      }
+    }
+    if (visitors.click(ray)) return;
     if (stroll.active) return stroll.click(ray);
-    if (outing && ray.intersectObjects(home.actors).length) return moment.click();
-    if (outing?.indoor) {
+    if (indoor) {
+      const hit = ray.intersectObjects(home.actors)[0];
+      if (hit) {
+        for (let node: THREE.Object3D | null = hit.object; node; node = node.parent) {
+          if (node === home.actors[0] || node === home.actors[1]) return selectActor(node === home.actors[0] ? 0 : 1);
+        }
+      }
       if (ray.intersectObject(home.table).length) return moment.click();
       if (ray.intersectObjects([home.sofa, home.frame]).length) return openBook('movie');
       if (ray.intersectObject(home.kitchen).length) return openBook('kitchen');
+      const point = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -cottage[1]), new THREE.Vector3());
+      if (point) {
+        home.root.worldToLocal(point).setY(0);
+        if (outing?.id === 'tea') nav.goTo('home');
+        if (!indoor.go(point)) notify('点屋里的空地，就能走过去。');
+      }
+      return;
     }
+    if (outing && ray.intersectObjects(home.actors).length) return moment.click();
     if (ray.intersectObject(garden.post).length) return openBook();
     if (!outing?.indoor && garden.shell.visible && ray.intersectObject(garden.shell).length) return nav.goTo('home');
     const hit = ray.intersectObjects(sim.root.children)[0];
@@ -365,12 +500,13 @@ async function bootstrap() {
       if (ui.hidden) byId('restore').click();
       else if (!closePanel(true)) {
         if (stroll.active) stroll.cancel();
+        else if (indoor) selectActor(controlled);
         else changeBuild(false);
       }
       return;
     }
     if (event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement) return;
-    if (stroll.active && panels.some(panel => !panel.hidden)) return;
+    if ((stroll.active || indoor) && panels.some(panel => !panel.hidden)) return;
     if (event.target instanceof HTMLInputElement) {
       if (event.target.type === 'text' || ['Home', 'End', 'Space'].includes(event.code) || event.code.startsWith('Arrow')) return;
     }
@@ -390,29 +526,64 @@ async function bootstrap() {
     else if (buildPanel.hidden || (id !== 'orbit' && id !== 'play')) byId(id).click();
   });
 
-  const initial = params.get('cam') ?? (store.state.walk ? 'walk' : 'home');
+  const initial = params.get('cam') ?? (!birthday && store.state.walk ? 'walk' : 'garden');
   if (initial === 'walk') startWalk();
   else nav.goTo(initial, true);
   if (store.issue) notify(store.issue);
   const selected = sim.villagers.find(v => v.id === params.get('select'));
   if (selected) selectPerson(selected, true);
+  let nextClockCheck = 0;
+  function checkBirthday(now: number) {
+    if (now < nextClockCheck) return;
+    nextClockCheck = now+1000;
+    const next = birthdayAt(new Date(), preview);
+    if (next === birthday) return;
+    const changed = !!next !== !!birthday;
+    birthday = next;
+    if (changed) {
+      void decorate().then(stroll.refreshObstacles);
+      if (outing?.id === 'garden') visit(outing);
+      else partyControls();
+      if (birthday) notify('今天是小绿的生日，去花园看看吧！');
+      else night.close();
+    }
+    if (next && !byId<HTMLDialogElement>('star-night').open) lighting.birthday(next);
+  }
 
   let last = 0;
   let elapsed = 0;
   let frame = 0;
   function animate(now: number) {
+    checkBirthday(now);
     const delta = last ? (now - last) / 1000 : 0;
     last = now;
     const dt = Math.min(delta, .1);
     elapsed += dt;
-    if (stroll.active) stroll.move(dt, !!document.querySelector('dialog[open]') || panels.some(p => !p.hidden));
-    nav.update(delta);
+    const paused = !!document.querySelector('dialog[open]') || panels.some(p => !p.hidden);
+    if (stroll.active) stroll.move(dt, paused);
+    if (indoor && !paused) {
+      const input = nav.walkInput();
+      if (input.lengthSq() && outing?.id === 'tea') nav.goTo('home');
+      indoor.update(dt, input, reducedMotion.matches);
+      if (indoor.atTable && outing?.id === 'home') nav.goTo('tea');
+    }
+    nav.update(delta, !!indoor);
+    worldPass.camera = night.update(camera.aspect) ?? camera;
     if (stroll.active) stroll.draw();
-    atmosphere.update(dt, elapsed, townMap.waterUniforms, lighting.sync);
-    home.update(delta, atmosphere.curNightTint);
-    garden.update(elapsed, atmosphere.curNightTint, dt);
-    townMap.update(dt, elapsed);
-    sim.update(dt, elapsed, camera, atmosphere.currentPreset, innerWidth, innerHeight);
+    atmosphere.update(dt, elapsed, townMap.waterUniforms, lighting.sync, !!outing?.indoor, !!night.frame, reducedMotion.matches);
+    home.update(indoor && paused ? 0 : delta, atmosphere.curNightTint,night.frame,party?.keepsake);
+    garden.update(elapsed, atmosphere.curNightTint, dt, !!birthday, reducedMotion.matches, worldPass.camera.position, stroll.walker, atmosphere);
+    if (birthday) party?.update(elapsed,dt,atmosphere.curNightTint,stroll.active,night.frame);
+    const outdoors = stroll.active ? 'walk' : outing && !outing.indoor ? outing.id : null;
+    const available = !paused && !ui.classList.contains('in-moment') && !(birthday && outdoors==='garden');
+    visitors.update(dt, available ? outdoors : null, camera.position, atmosphere.curNightTint>.48,
+      atmosphere.shelter, reducedMotion.matches);
+    townMap.update(dt, elapsed, atmosphere.wind, worldPass.camera.position);
+    const topic = atmosphere.weather==='clear' || night.frame || atmosphere.watchingSunset
+      ? atmosphere.currentPreset : atmosphere.weather;
+    sim.update(dt, elapsed, camera, topic, innerWidth, innerHeight);
+    const skyOnly = night.frame && night.frame.sky >= .65 && night.frame.pier <= 0;
+    renderer.shadowMap.autoUpdate = refreshShadows(now, skyOnly ? null : worldPass.camera);
     bloom.strength = atmosphere.curBloom;
     lens.uniforms.uWarmth.value = atmosphere.curWarmth;
     lens.uniforms.uNightTint.value = atmosphere.curNightTint;
@@ -425,6 +596,7 @@ async function bootstrap() {
     stroll.flush();
   });
   canvas.addEventListener('webglcontextlost', event => {
+    night.close();
     event.preventDefault();
     cancelAnimationFrame(frame);
     showFailure('图形连接中断，请重新加载海岛。');

@@ -1,10 +1,12 @@
 import { MathUtils, Object3D, Quaternion, SkinnedMesh, Vector3 } from 'three';
 import { gait, shoeProfile } from './locomotion.ts';
+import { expression, type Acting } from './expression.ts';
 import type { Moment } from '../sim/walk';
+import type { BirthdayFrame } from '../birthday/ceremony';
 
 const position = (node: Object3D) => node.getWorldPosition(new Vector3());
 
-function resident(actor: Object3D) {
+function resident(actor: Object3D, i: number) {
   function bone(name: string) {
     const joint = actor.getObjectByName(actor.name.replace('Placement', 'J_Bip_' + name));
     if (!joint) throw new Error('Missing joint ' + name);
@@ -17,11 +19,15 @@ function resident(actor: Object3D) {
     sign: i ? -1 : 1,
     shoulder: bone(side+'Shoulder'), arm: bone(side+'UpperArm'), elbow: bone(side+'LowerArm'),
     wrist: bone(side+'Hand'), finger: bone(side+'Middle1'),
+    digits: ['Index','Middle','Ring','Little'].map(name=>[1,2,3].map(n=>bone(side+name+n))),
+    thumb: bone(side+'Thumb1'), thumbTip: bone(side+'Thumb3'),
+    deltoid: bone(side+'Deltoid'), roll: bone(side+'ForearmRoll'), toe: bone(side+'ToeBase'),
     thigh: bone(side+'UpperLeg'), knee: bone(side+'LowerLeg'), foot: bone(side+'Foot'),
   }));
   const local = (x: number, y: number, z: number) => new Vector3(x,y,z).applyQuaternion(actor.quaternion);
   const shadows = actor.children.filter(n => n.name.endsWith('接触影'));
-  return { actor, sides, local, shadows, hips: bone('C_Hips'), chest: bone('C_Chest'), head: bone('C_Head'),
+  return { actor, sides, local, shadows, face: expression(actor,i===1), neck:bone('C_Neck'),
+    hips: bone('C_Hips'), chest: bone('C_Chest'), head: bone('C_Head'),
     phase:0, speed:0, activity:0, heading:undefined as number | undefined, turnRate:0, pivotPhase:0 };
 }
 
@@ -54,6 +60,103 @@ export function createDuet(actors: Object3D[], groundAt?: (x:number,z:number)=>n
   function aim(bone: Object3D, end: Object3D, direction: Vector3) {
     const from = position(end).sub(position(bone)).normalize();
     rotate(bone, new Quaternion().setFromUnitVectors(from, direction.normalize()));
+  }
+
+  type Limb = typeof rigs[number]['sides'][number];
+  function curl(hand: Limb, toward: Vector3, amount: number) {
+    for (const [k,digit] of hand.digits.entries()) {
+      const axis=position(digit[1]).sub(position(digit[0])).cross(toward).normalize();
+      if (!axis.lengthSq()) continue;
+      const flex=amount*(.72+k*.12);
+      for (const [j,ratio] of [.58,1,.54].entries()) {
+        rotate(digit[j],new Quaternion().setFromAxisAngle(axis,flex*ratio));
+      }
+    }
+    const axis=position(hand.thumbTip).sub(position(hand.thumb)).cross(toward).normalize();
+    if (axis.lengthSq()) rotate(hand.thumb,new Quaternion().setFromAxisAngle(axis,amount*.43));
+  }
+
+  function live(time:number, dt:number, cue:Acting) {
+    weight=1;
+    const delta=position(actors[1]).sub(position(actors[0]));
+    for (const [i,rig] of rigs.entries()) {
+      const { local, head, neck, face, sides }=rig;
+      const bearing=Math.atan2(delta.dot(local(1,0,0)),delta.dot(local(0,0,1)));
+      const phase=rig.phase*Math.PI*2;
+      const step=rig.activity*Math.sin(phase-.6)*.72;
+      const acting=face.live(time,dt,cue,bearing,delta.length(),step,rig.turnRate);
+      const turn=(node:Object3D,axis:Vector3,angle:number)=>
+        rotate(node,new Quaternion().setFromAxisAngle(axis,angle));
+      turn(neck,local(0,1,0),acting.yaw*.4);
+      turn(head,local(0,1,0),acting.yaw*.6);
+      turn(head,local(1,0,0),acting.nod);
+      turn(head,local(0,0,1),acting.tilt);
+      for (const limb of sides) {
+        const {arm,elbow,roll,deltoid,sign}=limb;
+        // Let the sleeve cap follow part of the lift. The cuff turns with
+        // the wrist, while the elbow keeps its original bending plane.
+        const direction=position(elbow).sub(position(arm)).normalize();
+        const correct=new Quaternion().setFromUnitVectors(direction,local(.25*sign,-1,0).normalize());
+        rotate(deltoid,new Quaternion().slerp(correct,.21));
+        const axis=position(limb.wrist).sub(position(elbow)).normalize();
+        turn(roll,axis,sign*.085*acting.cloth);
+        if (cue.action==='walk' || cue.action==='hold') {
+          const rollOff=Math.max(0,Math.cos(phase-3.77)*sign);
+          turn(limb.toe,local(1,0,0),-.115*rig.activity*rollOff);
+        }
+      }
+      delta.negate();
+    }
+  }
+
+  function reach(limb:Limb, target:Vector3, pole:Vector3, fingers:Vector3, amount:number) {
+    weight=amount;
+    const [upper,lower]=bend(limb.arm,limb.elbow,limb.wrist,target,pole);
+    aim(limb.arm,limb.elbow,upper);
+    aim(limb.elbow,limb.wrist,lower);
+    aim(limb.wrist,limb.finger,fingers);
+  }
+
+  function birthday(frame:BirthdayFrame, gift?:Object3D) {
+    const {age,cover,reveal,prayer,blow,turn,hug}=frame;
+    if (frame.sky>.68) {
+      if (hug) pose({kind:'hug',ready:true,side:1},hug,frame.still ? 1 : frame.finale-1.82);
+      return;
+    }
+    const [ran,green]=rigs;
+    // Carry the box around the outside of the hip. Its centre follows
+    // the actual palm even while the shoulder is moving with a step.
+    const arc=Math.PI*reveal;
+    const arm=ran.sides[1];
+    const take=MathUtils.smoothstep(age,.06,.63);
+    const carry=ran.local(.1*reveal-.046-.164*Math.sin(arc),-.173+.09*reveal,-.18*Math.cos(arc)+.064*reveal);
+    reach(arm,position(arm.arm).add(carry),ran.local(-.64,-1,0),ran.local(.5,.03,1),take);
+    const palm=position(arm.wrist).lerp(position(arm.finger),.82);
+    const box=palm.add(ran.local(.036,.101,0));
+    curl(arm,ran.local(0,1,0),.19);
+    if (gift) {
+      gift.position.copy(box);
+      gift.rotation.y=ran.actor.rotation.y-.24;
+      gift.scale.setScalar(.52*take);
+    }
+    const other=ran.sides[0];
+    reach(other,box.clone().add(ran.local(.12,-.05,-.025)),ran.local(1,-1,0),
+      ran.local(-.62,.37,1),MathUtils.smoothstep(reveal,.43,1));
+    curl(other,ran.local(-1,0,0),.25);
+
+    weight=1;
+    rotate(green.chest,new Quaternion().setFromAxisAngle(green.local(1,0,0),.1*prayer+.14*blow));
+    for (const hand of green.sides) {
+      const s=hand.sign;
+      const mouth=position(green.head).add(green.local(.056*s,-.05,.228));
+      const heart=position(green.chest).add(green.local(.026*s,.105,.218));
+      const influence=cover+prayer;
+      const target=mouth.lerp(heart,prayer/Math.max(influence,.001));
+      reach(hand,target,green.local(s*.8,-1,-.18),green.local(-s*(.33-.18*prayer),1,.12),influence);
+      curl(hand,green.local(0,0,-1),.20);
+    }
+    weight=turn;
+    rotate(green.head,new Quaternion().setFromAxisAngle(green.local(1,0,0),-.17-.55*blow));
   }
 
   function shift(i: number, displacement: Vector3) {
@@ -187,8 +290,9 @@ export function createDuet(actors: Object3D[], groundAt?: (x:number,z:number)=>n
     weight = mix;
     if (moment.kind === 'hold') {
       const hands = rigs.map((rig,i) => rig.sides[moment.side > 0 ? i : 1-i]);
+      const swing = .018*Math.sin(time*3)+.043*rigs[0].activity*Math.sin(rigs[0].phase*2*Math.PI);
       const center = position(hands[0].arm).lerp(position(hands[1].arm),.55)
-        .add(rigs[0].local(0,-.19,.046+.018*Math.sin(time*3)));
+        .add(rigs[0].local(0,-.19+.22*Math.abs(swing),.046+swing));
       // Mirror the twist, keeping the same palm in front after a side swap.
       const turn = moment.side;
       const targets = hands.map(({sign},i) => center.clone().add(rigs[i].local(-sign*.024,0,sign*turn*.025)));
@@ -208,35 +312,48 @@ export function createDuet(actors: Object3D[], groundAt?: (x:number,z:number)=>n
         // Share the twist between the forearm and wrist so the palms meet
         // without pinching the sleeve at a single joint.
         const axis = position(limb.wrist).sub(position(limb.elbow)).normalize();
-        rotate(limb.elbow, new Quaternion().setFromAxisAngle(axis,turn*.72));
+        rotate(limb.elbow, new Quaternion().setFromAxisAngle(axis,turn*.31));
+        rotate(limb.roll, new Quaternion().setFromAxisAngle(axis,turn*.49));
         const grip = local(s*.42,-1,-s*turn*.08).normalize();
         aim(limb.wrist,limb.finger,grip);
-        rotate(limb.wrist, new Quaternion().setFromAxisAngle(grip,turn*.78));
+        rotate(limb.wrist, new Quaternion().setFromAxisAngle(grip,turn*1.19));
+        curl(limb,targets[1-i].clone().sub(target),.27);
       }
       return;
     }
 
+    // From close range a smaller lean keeps the same space for both faces.
+    const lean = MathUtils.clamp((actors[0].position.distanceTo(actors[1].position)-.36)/2,0,.14);
     for (const [i, rig] of rigs.entries()) {
       const { sides, local, chest, head } = rig;
       const tilt = (joint: Object3D, radians: number) =>
         rotate(joint, new Quaternion().setFromAxisAngle(local(0,0,1),radians));
       if (moment.kind === 'hug') {
         // Lean onto opposite shoulders to clear the hair, with one pair of arms above the other.
-        shift(i,local(.054,0,.14).multiplyScalar(mix));
+        const close=MathUtils.smoothstep(mix,.18,1);
+        const breath=.009*Math.sin(time*2.64);
+        shift(i,local(.054,0,lean+breath).multiplyScalar(close));
         tilt(chest,-.29);
-        tilt(head,-.1);
-        for (const {sign, arm, elbow, wrist, finger} of sides) {
-          aim(arm,elbow,local(sign > 0 ? .45 : -1,i ? -.58 : .07,1));
-          aim(elbow,wrist,local(sign > 0 ? -.18 : -.7,i ? .03 : -.04,1));
-          aim(wrist,finger,local(-sign*.54,0,1));
+        tilt(head,-.105);
+        rotate(head,new Quaternion().setFromAxisAngle(local(1,0,0),.14));
+        for (const limb of sides) {
+          const {sign, arm, elbow, wrist, finger, shoulder}=limb;
+          const pat=!i && sign===1 ? Math.max(0,Math.sin((time-.81)*7.8))**2*close : 0;
+          const open=(1-close)*.88;
+          rotate(shoulder,new Quaternion().setFromAxisAngle(local(0,1,0),-sign*.18));
+          aim(arm,elbow,local((sign > 0 ? .45 : -1)+sign*open,i ? -.66 : .23,1));
+          aim(elbow,wrist,local((sign > 0 ? -.18 : -.7)+sign*open,i ? .08 : -.14+pat*.31,1));
+          aim(wrist,finger,local(-sign*(.54-pat*.49),.1*pat,1));
+          curl(limb,local(-sign,0,0),.12);
         }
       } else {
         // The hip rests just inside the last board, with knees over the edge.
         const drop = 1 - Math.cos(mix * Math.PI / 2);
         shift(i,local(0, (i ? -.373 : -.38)*drop, (i ? .326 : .394)*MathUtils.smoothstep(mix,0,.68)));
         for (const shadow of rig.shadows) shadow.visible = false;
-        tilt(chest, i ? .085 : -.08);
-        tilt(head, i ? .12 : -.08);
+        const lean=MathUtils.smoothstep(time,.8,2.3);
+        tilt(chest, i ? .085+.16*lean : -.08);
+        tilt(head, i ? .12+.18*lean : -.08-.035*lean);
         for (const {sign, arm, elbow, wrist, finger, thigh, knee, foot} of sides) {
           const swing = .18 * Math.sin(time*1.8 + i*2 + sign*.8);
           aim(thigh,knee,local(sign*.06,.035,1));
@@ -255,6 +372,7 @@ export function createDuet(actors: Object3D[], groundAt?: (x:number,z:number)=>n
     for (const [joint,rotation] of originals) joint.quaternion.copy(rotation);
     originals.clear();
     for (const [i, offset] of offsets.entries()) {
+      rigs[i].face.restore();
       for (const shadow of rigs[i].shadows) shadow.visible = true;
       actors[i].position.sub(offset);
       offset.set(0,0,0);
@@ -263,9 +381,10 @@ export function createDuet(actors: Object3D[], groundAt?: (x:number,z:number)=>n
   function reset() {
     restore();
     for (const rig of rigs) {
+      rig.face.reset();
       rig.activity = rig.speed = rig.phase = rig.turnRate = rig.pivotPhase = 0;
       rig.heading = undefined;
     }
   }
-  return { pose, restore, stride, gesture, reset };
+  return { pose, restore, stride, gesture, live, birthday, reset };
 }

@@ -1,7 +1,11 @@
 import * as THREE from 'three';
+import { finishPortrait } from './portrait.ts';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 export type ModelKey =
+  | 'cottage'
+  | 'wisteria'
+  | 'villagers'
   | 'cottage_red_base'
   | 'cottage_red_roof'
   | 'cottage_ochre_base'
@@ -32,6 +36,8 @@ export interface AssetBundle {
   cottage: GLTF;
   textures: {
     grass: THREE.Texture;
+    grassDetail: THREE.Texture;
+    grassNormal: THREE.Texture;
     sand: THREE.Texture;
     path: THREE.Texture;
     plaza: THREE.Texture;
@@ -105,6 +111,9 @@ export async function loadAssetBundle(
     });
 
   const modelKeys: ModelKey[] = [
+    'cottage',
+    'wisteria',
+    'villagers',
     'cottage_red_base',
     'cottage_red_roof',
     'cottage_ochre_base',
@@ -132,18 +141,21 @@ export async function loadAssetBundle(
     'tree_pine',
   ];
 
-  const textures = ['grass_meadow', 'sand_beach', 'earth_path', 'limestone_plaza'];
+  const textures = [
+    'grass_meadow.png', 'sand_beach.png', 'earth_path.png', 'limestone_plaza.png',
+    'leafy_grass_diff_1k.jpg', 'leafy_grass_nor_gl_1k.jpg',
+  ];
   progress.max = modelKeys.length + textures.length + 1;
   progress.value = 0;
-  const [grass, sand, path, plaza] = await Promise.all(
-    textures.map(name => loadTex(`./textures/${name}.png`))
-  );
+  const surfaces = Promise.all(textures.map(name => loadTex(`./textures/${name}`)));
 
   const emissiveSet = new Set<THREE.MeshStandardMaterial>();
   const models = {} as Record<ModelKey, THREE.Group>;
 
-  const [cottage] = await Promise.all([
+  const [[grass, sand, path, plaza, grassDetail, grassNormal], cottage] = await Promise.all([
+    surfaces,
     gltfLoader.loadAsync('./models/cottage-home.glb').then(gltf => {
+      finishPortrait(gltf.scene);
       gltf.scene.traverse(obj => {
         if (!(obj instanceof THREE.SkinnedMesh)) return;
         const material = obj.material;
@@ -197,7 +209,7 @@ export async function loadAssetBundle(
 
   return {
     cottage,
-    textures: { grass, sand, path, plaza },
+    textures: { grass, grassDetail, grassNormal, sand, path, plaza },
     models,
     emissiveMaterials: Array.from(emissiveSet),
   };

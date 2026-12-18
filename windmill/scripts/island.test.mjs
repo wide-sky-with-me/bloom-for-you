@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { Raycaster, Vector3 } from 'three';
+import { DirectionalLight, Object3D, PerspectiveCamera, Raycaster, Vector3 } from 'three';
 import { cottage, outings, outingPose } from '../src/tour.ts';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { TownMap } from '../src/world/townMap.ts';
@@ -93,7 +93,7 @@ test('garden objects, bouquet and pier lighting reflect saved choices on first r
 
 for(const dt of [.05,.1]) test('holding hands around corners keeps both walkers moving forward at '+dt+' s per frame', () => {
   const town = new TownMap(assets), garden = createGarden(assets);
-  const map = new WalkMap([...town.structures,...garden.trunks]);
+  const map = new WalkMap([...town.structures,...garden.obstacles]);
   const pair = new WalkPair(map,{
     leader:{x:4.39,z:36.35,yaw:.22}, partner:{x:5.61,z:36.35,yaw:-.22}, following:true,
   });
@@ -120,7 +120,7 @@ for(const dt of [.05,.1]) test('holding hands around corners keeps both walkers 
 test('both characters walk to the pier, picnic, mill and across the river in the real default layout', () => {
   const town = new TownMap(assets);
   const garden = createGarden(assets);
-  const map = new WalkMap([...town.structures,...garden.trunks]);
+  const map = new WalkMap([...town.structures,...garden.obstacles]);
   const pair = new WalkPair(map,{
     leader:{x:4.39,z:36.35,yaw:0}, partner:{x:5.61,z:36.35,yaw:0}, following:true,
   });
@@ -137,4 +137,103 @@ test('both characters walk to the pier, picnic, mill and across the river in the
     assert.equal(pair.destination,undefined);
     assert.ok(pair.leader.position.distanceTo(pair.partner.position)<1.5,'partner stuck at '+x+','+z);
   }
+});
+
+test('meadow tufts avoid paved ground, sand and blankets, recede at altitude and yield to new crops', () => {
+  const town = new TownMap(assets,undefined,{structures:[],wheat:[]});
+  const beds = () => town.root.getObjectByName('Meadow')?.children ?? [];
+  const seed = [ -24.5, 27.5 ];
+  function inspect() {
+    const planted = [];
+    for (const mesh of beds()) {
+      assert.ok(mesh.isInstancedMesh && mesh.material.vertexColors && mesh.receiveShadow);
+      for (let i=0;i<mesh.count;i++) {
+        const {x,y,z} = new Vector3().fromArray(mesh.instanceMatrix.array,16*i+12);
+        assert.ok(y > .38 && Math.abs(y-surfaceHeight(x,z))<.16);
+        assert.ok(Math.abs(x-19)>2.04 || Math.abs(z-30)>1.32);
+        assert.ok(Math.abs(x+1)>8.2 || Math.abs(z-.8)>4.8);
+        assert.ok(Math.abs(x+10)>4.5 || Math.abs(z+20.5)>3.2);
+        if(Math.hypot(x-seed[0],z-seed[1])<3.9) planted.push(x,z);
+      }
+    }
+    return planted;
+  }
+  const initial = inspect();
+  assert.ok(initial.length>30,'missing ground cover');
+  town.update(0,0,3,new Vector3(19,3,30));
+  const visible = beds().filter(m=>m.visible);
+  assert.ok(visible.length && visible.length < beds().length);
+  town.update(0,0,3,new Vector3(0,90,0));
+  assert.equal(beds().filter(m=>m.visible).length,0);
+  assert.ok(town.applyBuildTool('wheat',...seed).ok);
+  assert.equal(inspect().length,0);
+  assert.ok(town.applyBuildTool('erase',...seed).ok);
+  assert.deepEqual(inspect(),initial);
+});
+
+test('the picnic border uses instanced, petalled flowers with clear space for the blanket', () => {
+  const border = createGarden(assets).group.getObjectByName('PicnicFlowers');
+  assert.ok(border?.isInstancedMesh && border.count>=40);
+  assert.equal(border.geometry,assets.models.wisteria.getObjectByName('Anemone').geometry);
+  for(let i=0;i<border.count;i++) {
+    const {x,z}=new Vector3().fromArray(border.instanceMatrix.array,16*i+12);
+    assert.ok(Math.abs(x)>2.14 || Math.abs(z)>1.46);
+  }
+});
+
+test('small hedges reuse complete sprays at lower density than the full tree', () => {
+  const town = new TownMap(assets);
+  const hedge = town.root.getObjectByName('Hedges');
+  const tree = assets.models.tree_lush.getObjectsByProperty('isMesh',true).find(m=>m.material.alphaTest>0);
+  assert.equal(hedge.material,tree.material);
+  assert.equal(hedge.geometry.index.count%12,0);
+  assert.ok(hedge.geometry.index.count>=500*3 && hedge.geometry.index.count<=tree.geometry.index.count/2);
+});
+
+test('reuse shadows only on short, stationary frames and reset after the birthday sky', async () => {
+  const {shadowRefresh}=await import('../src/world/shadows.ts');
+  const sun=new DirectionalLight(), camera=new PerspectiveCamera();
+  const actors=[new Object3D(),new Object3D()];
+  const update=shadowRefresh(sun,actors);
+  assert.ok(update(0,camera));
+  assert.ok(!update(16,camera));
+  assert.ok(update(33,camera));
+  actors[1].position.x+=.012;
+  assert.ok(update(39,camera));
+  camera.rotation.y+=.07;
+  assert.ok(update(44,camera));
+  sun.shadow.camera.zoom=6;
+  assert.ok(update(49,camera));
+  sun.position.y+=1;
+  assert.ok(update(54,camera));
+  assert.ok(!update(60,null));
+  assert.ok(update(65,camera));
+  assert.ok(!update(69,camera));
+});
+
+test('the grove shares draws across trees, tracks walking occlusion and releases erased instances', () => {
+  const town = new TownMap(assets,undefined,{wheat:[],structures:[
+    {kind:'lush',x:-20,z:4,yaw:.12},{kind:'lush',x:-16,z:6,yaw:.24},
+  ]});
+  const batches=()=>town.root.getObjectsByProperty('isBatchedMesh',true);
+  assert.equal(batches().length,2);
+  for(const batch of batches()) assert.equal(batch.instanceCount,2);
+  const tree=town.structures[0];
+  tree.root.visible=false;
+  town.update(0,0,3);
+  for(const batch of batches()) {
+    assert.equal(batch.getVisibleAt(0),false);
+    assert.equal(batch.getVisibleAt(1),true);
+  }
+  tree.root.visible=true;
+  town.update(0,0,3);
+  const freed=[];
+  for(const batch of batches()) {
+    assert.ok(batch.getVisibleAt(0));
+    batch.geometry.addEventListener('dispose',()=>freed.push(batch));
+  }
+  assert.ok(town.applyBuildTool('erase',tree.x,tree.z).ok);
+  assert.equal(freed.length,2);
+  assert.equal(batches().length,2);
+  for(const batch of batches()) assert.equal(batch.instanceCount,1);
 });
